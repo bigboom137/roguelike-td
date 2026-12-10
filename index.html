@@ -339,7 +339,7 @@ class Game extends UIScene {
     this.input.on('pointerdown', (p, over) => this.onDown(p, over));
     const kb = this.input.keyboard;
     ['ONE', 'TWO', 'THREE', 'FOUR', 'FIVE', 'SIX', 'SEVEN', 'EIGHT', 'NINE'].forEach((k, i) =>
-      kb.on('keydown-' + k, () => { const g = this.handList[i]; if (g) this.selectCard(g.key); }));
+      kb.on('keydown-' + k, () => { const card = this.handList[i]; if (card) this.selectCard(card); }));
     kb.on('keydown-SPACE', () => this.startWave());
     kb.on('keydown-F', () => this.cycleSpeed());
     kb.on('keydown-R', () => { if (this.shopOpen) this.reroll(); });
@@ -489,9 +489,20 @@ class Game extends UIScene {
       CARD_ORDER.indexOf(a.type) - CARD_ORDER.indexOf(b.type) || a.level - b.level);
   }
 
-  selectCard(key) {
+  // The selected card is a specific card object in the hand (`selCard`);
+  // `selected` is its "type:level" key, used by placement and previews.
+  get selected() { return this.selCard ? this.cardKey(this.selCard.type, this.selCard.level) : null; }
+  set selected(v) { if (!v) this.selCard = null; }
+
+  // Hand in display order: one entry per card, grouped by type then level
+  sortedHand() {
+    return [...this.hand].sort((a, b) =>
+      CARD_ORDER.indexOf(a.type) - CARD_ORDER.indexOf(b.type) || a.level - b.level);
+  }
+
+  selectCard(card) {
     if (this.shopOpen || this.gameOver) return;
-    this.selected = this.selected === key ? null : key;
+    this.selCard = this.selCard === card ? null : card;
     this.closeSidebar();
     // deferred: this is usually called from a card's own click handler
     this.time.delayedCall(0, () => this.renderHand());
@@ -507,8 +518,18 @@ class Game extends UIScene {
     g.fillStyle(0x000000, 0.45).fillRoundedRect(x + 2, y + 4, w, h, r);
     g.fillStyle(0x0d1a2e, 1).fillRoundedRect(x, y, w, h, r);
     g.fillStyle(def.color, 0.06).fillRoundedRect(x, y, w, h, r);
-    // art window with a faint grid
-    const ax = x + (big ? 12 : 7), ay = y + (big ? 30 : 18), aw = w - (big ? 24 : 14), ah = big ? 68 : 36;
+
+    // Corner indices (rank), mirrored like a real playing card. Created first so the
+    // rest of the layout can be measured around their real rendered height.
+    const rank = util ? 'U' : ROMAN[level - 1];
+    const inset = big ? 8 : 6, idx = { fontSize: (big ? 13 : 9) + 'px', fontStyle: 'bold', color: hex(def.color) };
+    const rankTL = this.txt(x + inset, y + inset - 2, rank, idx);
+    const rankBR = this.txt(x + w - inset, y + h - inset + 2, rank, idx).setRotation(Math.PI);
+    const rankBottom = y + inset - 2 + rankTL.height;      // lowest point of the top-left rank
+    const rankTop = y + h - inset + 2 - rankBR.height;     // highest point of the bottom-right rank
+
+    // art window with a faint grid, starting just below the top-left rank
+    const ax = x + (big ? 12 : 7), ay = rankBottom + 3, aw = w - (big ? 24 : 14), ah = big ? 58 : 32;
     g.fillStyle(0x050a14, 1).fillRoundedRect(ax, ay, aw, ah, 4);
     g.lineStyle(1, def.color, 0.13);
     for (let gx = ax + 7; gx < ax + aw; gx += 7) g.lineBetween(gx, ay + 1, gx, ay + ah - 1);
@@ -519,26 +540,28 @@ class Game extends UIScene {
     g.lineStyle(1, def.color, 0.25).strokeRoundedRect(x + 4, y + 4, w - 8, h - 8, Math.max(2, r - 3));
     c.add(g);
     this.icon(c, cx, ay + ah / 2, def.color, big ? 20 : 11, util);
-
-    // corner indices, mirrored like a real playing card
-    const rank = util ? 'U' : ROMAN[level - 1];
-    const fs = big ? 15 : 10, inset = big ? 9 : 6, idx = { fontSize: fs + 'px', fontStyle: 'bold', color: hex(def.color) };
-    c.add(this.txt(x + inset, y + inset - 2, rank, idx));
-    c.add(this.txt(x + w - inset, y + h - inset + 2, rank, idx).setRotation(Math.PI));
+    c.add([rankTL, rankBR]);
 
     if (big) {
       const f = v => v < 10 ? v.toFixed(1) : String(Math.round(v));
-      c.add(this.txt(cx, y + 106, def.name, { fontSize: '14px', fontStyle: 'bold', color: '#ffffff' }).setOrigin(0.5, 0));
-      c.add(this.txt(cx, y + 124, util ? 'UTILITY' : `MK ${ROMAN[level - 1]}`,
-        { fontSize: '10px', fontStyle: 'bold', color: hex(util ? def.color : level > 1 ? C.ok : C.dim) }).setOrigin(0.5, 0));
+      const name = this.txt(cx, ay + ah + 6, def.name, { fontSize: '14px', fontStyle: 'bold', color: '#ffffff' }).setOrigin(0.5, 0);
+      const sub = this.txt(cx, name.y + name.height + 1, util ? 'UTILITY' : `MK ${ROMAN[level - 1]}`,
+        { fontSize: '10px', fontStyle: 'bold', color: hex(util ? def.color : level > 1 ? C.ok : C.dim) }).setOrigin(0.5, 0);
       const lines = util ? [def.short] : [
         `DMG ${f(this.dmgFor(type, level))}  RNG ${Math.round(this.rangeFor(type, level))}`,
         `${(1000 / (def.rate * this.mods.rate)).toFixed(1)}/s ${def.blurb}`,
       ];
-      c.add(this.txt(cx, y + 140, lines.join('\n'), { fontSize: '9px', color: '#b8d4ea', align: 'center', lineSpacing: 3 }).setOrigin(0.5, 0));
+      // Stats sit between the subtitle and the bottom-right rank, bottom-anchored above the rank
+      const stats = this.txt(cx, rankTop - 2, lines.join('\n'), { fontSize: '9px', color: '#b8d4ea', align: 'center', lineSpacing: 2 })
+        .setOrigin(0.5, 1);
+      if (stats.y - stats.height < sub.y + sub.height) stats.setOrigin(0.5, 0).setY(sub.y + sub.height + 1);
+      c.add([name, sub, stats]);
     } else {
-      c.add(this.txt(cx, y + 58, def.name, { fontSize: '9px', fontStyle: 'bold', color: '#ffffff' }).setOrigin(0.5, 0));
-      if (hotkey) c.add(this.txt(x + 6, y + h - 15, hotkey, { fontSize: '8px', color: hex(C.dim) }));
+      const name = this.txt(cx, ay + ah + 3, def.name, { fontSize: '9px', fontStyle: 'bold', color: '#ffffff' }).setOrigin(0.5, 0);
+      // very long names shrink to fit between the borders
+      if (name.width > w - 12) name.setScale((w - 12) / name.width);
+      c.add(name);
+      if (hotkey) c.add(this.txt(x + 6, rankTop + 1, hotkey, { fontSize: '8px', color: hex(C.dim) }));
     }
   }
 
@@ -547,49 +570,37 @@ class Game extends UIScene {
     for (const hc of this.handCards || []) { this.tweens.killTweensOf(hc); hc.destroy(); }
     if (this.handEmpty) { this.handEmpty.destroy(); this.handEmpty = null; }
     this.handCards = [];
-    const groups = this.handList = this.handGroups();
-    if (this.selected && !groups.some(g => g.key === this.selected)) this.selected = null;
+    const cards = this.handList = this.sortedHand();
+    if (this.selCard && !cards.includes(this.selCard)) this.selCard = null;
 
     const x0 = 100, x1 = W - 212, mid = (x0 + x1) / 2, cw = 62, ch = 88;
-    if (!groups.length) {
+    if (!cards.length) {
       this.handEmpty = this.txt(mid, BOT_Y + 50, 'NO CARDS IN HAND  ·  BUY MORE IN THE SHOP', { fontSize: '11px', color: hex(C.dim) })
         .setOrigin(0.5).setDepth(11);
       return;
     }
-    const n = groups.length;
+    const n = cards.length;
     const step = n > 1 ? Math.min(72, (x1 - x0 - cw) / (n - 1)) : 0;
-    groups.forEach((g, i) => {
+    cards.forEach((g, i) => {
       const off = i - (n - 1) / 2;
-      const sel = this.selected === g.key;
+      const sel = this.selCard === g;
       const baseX = mid + off * step;
       const baseY = BOT_Y + 52 + off * off * 0.8;
       const baseRot = Phaser.Math.Clamp(off * 0.045, -0.25, 0.25);
       const baseDepth = 11 + i * 0.01;
-      const hc = this.add.container(baseX, sel ? baseY - 26 : baseY).setRotation(sel ? 0 : baseRot).setDepth(sel ? 12.5 : baseDepth);
-      if (sel) hc.setScale(1.08);
+      const hc = this.add.container(baseX, sel ? baseY - 40 : baseY).setRotation(sel ? 0 : baseRot).setDepth(sel ? 13 : baseDepth);
+      if (sel) hc.setScale(1.12);
 
-      // stacked duplicates peek out behind the top card
-      const def = cardDef(g.type);
-      for (let k = Math.min(g.count, 3) - 1; k >= 1; k--) {
-        const b = this.add.graphics();
-        b.fillStyle(0x0a1424, 1).fillRoundedRect(-cw / 2 + k * 3, -ch / 2 - k * 3, cw, ch, 7);
-        b.lineStyle(1, def.color, 0.4).strokeRoundedRect(-cw / 2 + k * 3, -ch / 2 - k * 3, cw, ch, 7);
-        hc.add(b);
-      }
       this.drawCard(hc, 0, 0, cw, ch, g.type, g.level, { selected: sel, hotkey: i < 9 ? String(i + 1) : null });
-      if (g.count > 1) {
-        hc.add(this.add.circle(cw / 2 - 2, -ch / 2 + 2, 9, C.accent).setStrokeStyle(2, C.bar));
-        hc.add(this.txt(cw / 2 - 2, -ch / 2 + 2, String(g.count), { fontSize: '10px', fontStyle: 'bold', color: '#05080f' }).setOrigin(0.5));
-      }
 
       const zone = this.add.zone(0, 0, cw, ch).setInteractive({ useHandCursor: true });
       hc.add(zone);
-      zone.on('pointerdown', () => this.selectCard(g.key));
+      zone.on('pointerdown', () => this.selectCard(g));
       zone.on('pointerover', () => {
         if (sel) return;
-        hc.setDepth(13);
+        hc.setDepth(12.5);
         this.tweens.killTweensOf(hc);
-        this.tweens.add({ targets: hc, y: baseY - 22, rotation: 0, scale: 1.12, duration: 120, ease: 'Quad.easeOut' });
+        this.tweens.add({ targets: hc, y: baseY - 16, rotation: 0, scale: 1.08, duration: 120, ease: 'Quad.easeOut' });
       });
       zone.on('pointerout', () => {
         if (sel) return;
@@ -710,20 +721,23 @@ class Game extends UIScene {
     label(TOP + 302, 'AUGMENTS');
     sh.augments.forEach((o, i) => {
       const x = 28 + i * 250, y = TOP + 318, w = 240;
-      c.add(this.add.rectangle(x, y, w, 80, C.card).setOrigin(0).setStrokeStyle(1, C.edge).setAlpha(o.sold ? 0.5 : 1));
+      // Measure the description first so the BUY button always sits below it
+      const desc = this.txt(x + 14, y + 28, o.perk.desc, { fontSize: '10px', color: '#b8d4ea', wordWrap: { width: w - 28 }, lineSpacing: 2 });
+      const by = Math.max(y + 62, desc.y + desc.height + 6);
+      c.add(this.add.rectangle(x, y, w, by + 22 + 8 - y, C.card).setOrigin(0).setStrokeStyle(1, C.edge).setAlpha(o.sold ? 0.5 : 1));
       c.add(this.add.rectangle(x, y, w, 3, C.accent).setOrigin(0));
       c.add(this.txt(x + 14, y + 10, o.perk.name.toUpperCase(), { fontSize: '13px', fontStyle: 'bold', color: '#ffffff' }));
-      c.add(this.txt(x + 14, y + 28, o.perk.desc, { fontSize: '11px', color: '#b8d4ea', wordWrap: { width: w - 28 }, lineSpacing: 2 }));
-      this.button(c, x + 14, y + 52, w - 28, 22, o.sold ? 'INSTALLED' : `BUY  $${o.price}`, () => this.buyAugment(o), { size: 12, color: C.credit })
+      c.add(desc);
+      this.button(c, x + 14, by, w - 28, 22, o.sold ? 'INSTALLED' : `BUY  $${o.price}`, () => this.buyAugment(o), { size: 12, color: C.credit })
         .setEnabled(!o.sold && gold >= o.price);
     });
 
     // Unlocks
-    label(TOP + 410, 'UNLOCK TURRET TYPES  ·  INCLUDES 1 FREE CARD');
+    label(TOP + 420, 'UNLOCK TURRET TYPES  ·  INCLUDES 1 FREE CARD');
     const locked = TYPE_ORDER.filter(t => !this.unlocked[t]);
-    if (!locked.length) c.add(this.txt(28, TOP + 432, 'ALL TURRET TYPES UNLOCKED', { fontSize: '12px', color: hex(C.dim) }));
+    if (!locked.length) c.add(this.txt(28, TOP + 442, 'ALL TURRET TYPES UNLOCKED', { fontSize: '12px', color: hex(C.dim) }));
     locked.forEach((type, i) => {
-      const x = 28 + i * 188, y = TOP + 426, w = 180, def = TOWERS[type];
+      const x = 28 + i * 188, y = TOP + 436, w = 180, def = TOWERS[type];
       c.add(this.add.rectangle(x, y, w, 64, C.card).setOrigin(0).setStrokeStyle(1, C.edge));
       c.add(this.add.rectangle(x, y, w, 3, def.color).setOrigin(0));
       this.icon(c, x + 20, y + 20, def.color, 10);
@@ -735,9 +749,9 @@ class Game extends UIScene {
 
     // Footer
     const summary = this.handGroups().map(g => `${cardDef(g.type).name}${g.level > 1 ? ' MK' + ROMAN[g.level - 1] : ''} x${g.count}`).join('   ');
-    c.add(this.txt(28, TOP + 502, 'YOUR HAND', { fontSize: '11px', color: hex(C.accent) }));
-    c.add(this.txt(28, TOP + 518, summary || 'empty', { fontSize: '12px', color: '#d8f6ff', wordWrap: { width: 480 }, lineSpacing: 4 }));
-    this.button(c, DESIGN_W - 248, TOP + 500, 220, 44, 'DEPLOY  >>', () => this.closeShop(), { size: 16, color: C.ok });
+    c.add(this.txt(28, TOP + 508, 'YOUR HAND', { fontSize: '11px', color: hex(C.accent) }));
+    c.add(this.txt(28, TOP + 524, summary || 'empty', { fontSize: '12px', color: '#d8f6ff', wordWrap: { width: 480 }, lineSpacing: 4 }));
+    this.button(c, DESIGN_W - 248, TOP + 506, 220, 44, 'DEPLOY  >>', () => this.closeShop(), { size: 16, color: C.ok });
 
     // Shop is laid out at DESIGN_W; center it on wider screens
     const ox = Math.round((W - DESIGN_W) / 2);
@@ -922,10 +936,13 @@ class Game extends UIScene {
   isHigh(tx, ty) { return this.grid[ty][tx] === HIGH; }
   buildable(tx, ty) { const g = this.grid[ty][tx]; return g === OPEN || g === HIGH; }
 
+  // Removes the selected card from the hand; keeps another copy of the same card
+  // selected (if any) so you can deploy several in a row.
   consumeSelected() {
-    const idx = this.hand.findIndex(c => this.cardKey(c.type, c.level) === this.selected);
+    const card = this.selCard, idx = this.hand.indexOf(card);
     if (idx < 0) return null;
-    const card = this.hand.splice(idx, 1)[0];
+    this.hand.splice(idx, 1);
+    this.selCard = this.sortedHand().find(c => c.type === card.type && c.level === card.level) || null;
     this.renderHand();
     return card;
   }
