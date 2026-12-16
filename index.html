@@ -19,7 +19,8 @@
 // ======================= Layout & theme =======================
 const TILE = 40, ROWS = 12;
 const MAP_H = ROWS * TILE;
-const TOP = 44;                 // top bar height (map starts here)
+const BAR1 = 44;                // top bar row 1: readouts + buttons
+const TOP = 72;                 // top bar row 2 holds the augment strip; the map starts here
 const BOT_Y = TOP + MAP_H;      // bottom dock starts here
 const H = BOT_Y + 100;
 // Width adapts to the window's aspect ratio so there are no black bars
@@ -33,56 +34,129 @@ const SW = 230;                 // sidebar width
 const S = Math.max(1, Math.min(4, (window.devicePixelRatio || 1) * Math.min(innerWidth / W, innerHeight / H)));
 const FONT = '"Source Code Pro", monospace';
 
+// Bottom dock layout: draw pile | hand | discard pile | launch button
+const PILE_Y = BOT_Y + 44, DECK_X = 44, DISC_X = W - 238;
+const BACK_W = 40, BACK_H = 56;
+const HAND_X0 = 92, HAND_X1 = W - 270;
+
 const C = {
   bg: 0x05080f, bar: 0x070c18, panel: 0x0a1122, card: 0x0c1628, edge: 0x1e4a6a,
   accent: 0x00e5ff, credit: 0xffc400, danger: 0xff4d6d, ok: 0x39ff88, dim: 0x6f8aa6, slowed: 0x4fc3ff,
+  route: 0xff9f1c, high: 0x9dff5a,
 };
 const hex = c => '#' + c.toString(16).padStart(6, '0');
 const ROMAN = ['I', 'II', 'III'];
 
 // ======================= Game data =======================
 const TOWERS = {
-  laser:  { name: 'LASER',  full: 'LASER TURRET',  cost: 50,  unlock: 0,   range: 110, dmg: 9,  rate: 450,  color: 0x39ff88, blurb: 'instant beam', beam: true },
-  cryo:   { name: 'CRYO',   full: 'CRYO EMITTER',  cost: 75,  unlock: 60,  range: 90,  dmg: 4,  rate: 700,  color: 0x4fc3ff, blurb: 'slows target', speed: 380, slow: 0.5, slowTime: 1500 },
-  plasma: { name: 'PLASMA', full: 'PLASMA CANNON', cost: 100, unlock: 90,  range: 95,  dmg: 28, rate: 1300, color: 0xff2bd6, blurb: 'area blast', speed: 300, splash: 55 },
-  tesla:  { name: 'TESLA',  full: 'TESLA COIL',    cost: 110, unlock: 120, range: 85,  dmg: 12, rate: 900,  color: 0xffd23f, blurb: 'chain arcs', chain: 2 },
-  rail:   { name: 'RAIL',   full: 'RAILGUN',       cost: 130, unlock: 140, range: 190, dmg: 60, rate: 2200, color: 0xcfe3ff, blurb: 'piercing shot', pierce: true },
+  laser:  { name: 'LASER',  full: 'LASER TURRET',  cost: 50,  unlock: 0,   range: 95,  dmg: 5,  rate: 500,  color: 0x39ff88, blurb: 'instant beam', beam: true },
+  cryo:   { name: 'CRYO',   full: 'CRYO EMITTER',  cost: 75,  unlock: 60,  range: 80,  dmg: 2,  rate: 750,  color: 0x4fc3ff, blurb: 'slows target', speed: 380, slow: 0.5, slowTime: 1500 },
+  plasma: { name: 'PLASMA', full: 'PLASMA CANNON', cost: 100, unlock: 90,  range: 85,  dmg: 16, rate: 1400, color: 0xff2bd6, blurb: 'area blast', speed: 300, splash: 50 },
+  tesla:  { name: 'TESLA',  full: 'TESLA COIL',    cost: 110, unlock: 120, range: 75,  dmg: 7,  rate: 1000, color: 0xffd23f, blurb: 'chain arcs', chain: 2 },
+  rail:   { name: 'RAIL',   full: 'RAILGUN',       cost: 130, unlock: 140, range: 160, dmg: 35, rate: 2400, color: 0xcfe3ff, blurb: 'piercing shot', pierce: true },
 };
 const TYPE_ORDER = Object.keys(TOWERS);
+// MK I turrets are deliberately weak; each upgrade is a big jump (index = level - 1)
+const LVL_DMG = [1, 2.2, 4], LVL_RANGE = [1, 1.15, 1.3], LVL_RATE = [1, 0.85, 0.7];
+const BASE_SLOTS = 6;           // max turrets on the field (augments add more)
 
-// Utility cards: used on a grid tile instead of placing a turret.
+// Utility cards: used on a grid tile instead of placing a turret. They are used up.
 const UTILITY = {
   demolish: { name: 'DEMOLISH', full: 'DEMOLITION CHARGE', cost: 35, color: 0xff7a3d, short: 'clears a debris\ntile', blurb: 'Clears a debris tile so you can build on it' },
   elevate:  { name: 'ELEVATE',  full: 'TERRAIN LIFT',      cost: 60, color: 0x9dff5a, short: 'raises a tile:\n+50% turret range', blurb: 'Raises an open tile. Turrets on it get +50% range' },
 };
 const CARD_ORDER = [...TYPE_ORDER, ...Object.keys(UTILITY)];
 const cardDef = type => TOWERS[type] || UTILITY[type];
+const cardName = c => cardDef(c.type).name + (c.level > 1 ? ' MK' + ROMAN[c.level - 1] : '');
 const ELEVATED_RANGE = 1.5;
 // Grid tile values
 const OPEN = 0, PATH = 1, DEBRIS = 2, HIGH = 3;
 
+const HAND_SIZE = 5;            // cards drawn at the start of each build phase
+const SHIFT_EVERY = 3;          // the conduit reroutes after every Nth wave
+const START_DECK = ['laser', 'laser', 'laser', 'demolish', 'elevate'];
+
 const ENEMIES = {
-  drone:      { hp: 30,  speed: 55,  gold: 5,  r: 10, color: 0xff4d6d, pts: 3, inner: 0.5 },
-  scout:      { hp: 16,  speed: 100, gold: 4,  r: 8,  color: 0xffe14d, pts: 4, inner: 0.55 },
-  tank:       { hp: 110, speed: 35,  gold: 12, r: 14, color: 0xff8c1a, pts: 6, inner: 0.87 },
-  mothership: { hp: 600, speed: 30,  gold: 80, r: 20, color: 0xb04dff, pts: 8, inner: 0.6 },
+  drone:      { hp: 30,  speed: 55,  gold: 4,  r: 10, color: 0xff4d6d, pts: 3, inner: 0.5,  leak: 1 },
+  scout:      { hp: 16,  speed: 100, gold: 3,  r: 8,  color: 0xffe14d, pts: 4, inner: 0.55, leak: 1 },
+  tank:       { hp: 110, speed: 35,  gold: 10, r: 14, color: 0xff8c1a, pts: 6, inner: 0.87, leak: 2 },
+  mothership: { hp: 600, speed: 30,  gold: 70, r: 20, color: 0xb04dff, pts: 8, inner: 0.6,  leak: 5 },
 };
 
-// Augments sold in the shop. `req` = only offered once that turret type is unlocked.
-const PERKS = [
-  { name: 'Overcharge',        desc: '+20% turret damage',                       apply: m => m.dmg *= 1.2 },
-  { name: 'Long-Range Optics', desc: '+15% turret range',                        apply: m => m.range *= 1.15 },
-  { name: 'Rapid Cycling',     desc: '+15% fire rate',                           apply: m => m.rate *= 0.87 },
-  { name: 'Hull Plating',      desc: '+5 core integrity',                        apply: (m, s) => s.lives += 5 },
-  { name: 'Nanofabrication',   desc: 'Turret cards & upgrades cost 15% less',    apply: m => m.cost *= 0.85 },
-  { name: 'Bounty Protocol',   desc: '+25% credits from kills',                  apply: m => m.bounty *= 1.25 },
-  { name: 'Compound Yield',    desc: 'Earn 10% of your credits after each wave', apply: m => m.interest += 0.1 },
-  { name: 'Targeting AI',      desc: '+10% chance to deal 3x damage',            apply: m => m.crit += 0.1 },
-  { name: 'Field Kit',         desc: '+2 random turret cards',                   apply: (m, s, g) => { g.addCard(g.randomType(), 1); g.addCard(g.randomType(), 1); } },
-  { name: 'Fusion Payload',    desc: 'Plasma blast radius +35%',     req: 'plasma', apply: m => m.splash *= 1.35 },
-  { name: 'Absolute Zero',     desc: 'Cryo slows harder and longer', req: 'cryo',   apply: m => { m.slow *= 0.8; m.slowTime *= 1.4; } },
-  { name: 'Arc Amplifier',     desc: 'Tesla arcs jump +1 time',      req: 'tesla',  apply: m => m.chain += 1 },
-];
+// ======================= Augments =======================
+// You hold at most MAX_AUGS at a time; selling one frees its slot. The run's modifiers are
+// recomputed from the augments you hold. `req` = only offered once that turret type is unlocked.
+// Hooks: mods(m, g, a) global modifiers · tdmg/trange(t, g, a, lvl) per-turret bonus (+0.25 = +25%)
+//        onKill(g, a, e, src) · onWaveEnd(g, a) · value(g, a) live readout on the augment.
+const MAX_AUGS = 5;
+const RARITY = {
+  common:   { label: 'COMMON',   color: 0x8fb3cc, price: 55,  weight: 60 },
+  uncommon: { label: 'UNCOMMON', color: 0x39ff88, price: 80,  weight: 30 },
+  rare:     { label: 'RARE',     color: 0xff2bd6, price: 120, weight: 10 },
+};
+const countType = (g, type) => g.towers.filter(t => t.type === type).length;
+const pctStr = v => `+${Math.round(v * 100)}%`;
+const AUGMENTS = {
+  // ---- common: flat boosts
+  overcharge: { name: 'Overcharge',        rarity: 'common', desc: '+25% damage for all turrets', mods: m => { m.dmg *= 1.25; } },
+  optics:     { name: 'Long-Range Optics', rarity: 'common', desc: '+15% range for all turrets', mods: m => { m.range *= 1.15; } },
+  cycling:    { name: 'Rapid Cycling',     rarity: 'common', desc: '+15% fire rate for all turrets', mods: m => { m.rate *= 0.87; } },
+  bounty:     { name: 'Bounty Protocol',   rarity: 'common', desc: '+30% credits from kills', mods: m => { m.bounty *= 1.3; } },
+  yield:      { name: 'Compound Yield',    rarity: 'common', desc: 'After each wave, earn 10% of your credits (max $30)', mods: m => { m.interest += 0.1; } },
+  uplink:     { name: 'Tactical Uplink',   rarity: 'common', desc: 'Draw +1 card every build phase', mods: m => { m.draw += 1; } },
+  scrap:      { name: 'Scrap Dealer',      rarity: 'common', desc: 'Turret upgrades cost 25% less', mods: m => { m.upCost *= 0.75; } },
+  plating:    { name: 'Hull Plating',      rarity: 'common', desc: '+1 core integrity after every wave',
+    onWaveEnd: (g, a) => { g.state.lives += 1; g.augPulse(a, '+1 CORE'); } },
+  // ---- uncommon: conditions & synergies
+  relay:      { name: 'Command Relay',     rarity: 'uncommon', desc: '+1 turret slot on the field', mods: m => { m.slots += 1; } },
+  targeting:  { name: 'Targeting AI',      rarity: 'uncommon', desc: '12% chance for any shot to deal 3x damage', mods: m => { m.crit += 0.12; } },
+  highground: { name: 'High Ground',       rarity: 'uncommon', desc: 'Turrets on elevated tiles deal +40% damage',
+    tdmg: (t, g) => g.isHigh(t.tx, t.ty) ? 0.4 : 0 },
+  veteran:    { name: 'Veteran Crews',     rarity: 'uncommon', desc: 'MK III turrets deal +50% damage',
+    tdmg: (t, g, a, lvl) => lvl === 3 ? 0.5 : 0 },
+  combined:   { name: 'Combined Arms',     rarity: 'uncommon', desc: '+8% damage per different turret type on the field',
+    tdmg: (t, g) => 0.08 * g.fieldTypes(), value: g => pctStr(0.08 * g.fieldTypes()) },
+  skeleton:   { name: 'Skeleton Crew',     rarity: 'uncommon', desc: '+50% damage while 4 or fewer turrets are on the field',
+    tdmg: (t, g) => g.towers.length <= 4 ? 0.5 : 0, value: g => g.towers.length <= 4 ? 'ON' : 'OFF' },
+  lasergrid:  { name: 'Laser Grid',        rarity: 'uncommon', req: 'laser', desc: 'Lasers get +12% damage for each Laser on the field',
+    tdmg: (t, g) => t.type === 'laser' ? 0.12 * countType(g, 'laser') : 0, value: g => pctStr(0.12 * countType(g, 'laser')) },
+  zero:       { name: 'Absolute Zero',     rarity: 'uncommon', req: 'cryo', desc: 'Cryo slows 30% harder and 50% longer',
+    mods: m => { m.slow *= 0.7; m.slowTime *= 1.5; } },
+  fusion:     { name: 'Fusion Payload',    rarity: 'uncommon', req: 'plasma', desc: 'Plasma blast radius +40%', mods: m => { m.splash *= 1.4; } },
+  arc:        { name: 'Arc Amplifier',     rarity: 'uncommon', req: 'tesla', desc: 'Tesla arcs jump to 2 more enemies', mods: m => { m.chain += 2; } },
+  massdriver: { name: 'Mass Driver',       rarity: 'uncommon', req: 'rail', desc: 'Railguns get +30% damage and +30% range',
+    tdmg: t => t.type === 'rail' ? 0.3 : 0, trange: t => t.type === 'rail' ? 0.3 : 0 },
+  // ---- rare: build-arounds and scaling
+  shatter:    { name: 'Shatter Protocol',  rarity: 'rare', req: 'cryo', desc: 'Slowed enemies take +40% damage from every turret',
+    mods: m => { m.slowVuln += 0.4; } },
+  conductor:  { name: 'Superconductor',    rarity: 'rare', req: 'tesla', desc: 'Tesla arcs lose no damage as they jump', mods: m => { m.noFalloff = true; } },
+  chainreact: { name: 'Chain Reaction',    rarity: 'rare', req: 'plasma', desc: 'Enemies killed by Plasma explode, hitting nearby foes',
+    mods: m => { m.chainBlast = true; } },
+  glass:      { name: 'Glass Cannon',      rarity: 'rare', desc: '+70% damage, but -20% range for all turrets', mods: m => { m.dmg *= 1.7; m.range *= 0.8; } },
+  trophy:     { name: 'Trophy Rack',       rarity: 'rare', desc: 'Grows +1% damage for every 10 kills while held',
+    tdmg: (t, g, a) => Math.floor(a.kills / 10) / 100, value: (g, a) => pctStr(Math.floor(a.kills / 10) / 100),
+    onKill: (g, a) => { a.kills++; if (a.kills % 10 === 0) g.augPulse(a, '+1%'); } },
+  momentum:   { name: 'Momentum Core',     rarity: 'rare', desc: 'Grows +6% fire rate after every wave while held',
+    mods: (m, g, a) => { m.rate /= 1 + 0.06 * a.stacks; }, value: (g, a) => pctStr(0.06 * a.stacks),
+    onWaveEnd: (g, a) => { a.stacks++; g.augPulse(a, '+6%'); } },
+};
+const BASE_MODS = { dmg: 1, range: 1, rate: 1, upCost: 1, bounty: 1, interest: 0, splash: 1, slow: 1, slowTime: 1,
+  crit: 0, chain: 0, draw: 0, slots: 0, slowVuln: 0, noFalloff: false, chainBlast: false };
+
+// Booster packs: open one and pick cards (or augments) from what it reveals
+const PACKS = {
+  armory:  { name: 'ARMORY PACK',  desc: 'Pick 1 of 3 turret cards',      show: 3, pick: 1, price: 40, color: 0x00e5ff },
+  jumbo:   { name: 'JUMBO ARMORY', desc: 'Pick 2 of 5 cards, 1 utility',  show: 5, pick: 2, price: 70, color: 0xffc400 },
+  augment: { name: 'AUGMENT PACK', desc: 'Pick 1 of 3 augments',          show: 3, pick: 1, price: 65, color: 0xff2bd6 },
+};
+// How often each turret type shows up in packs (locked types included: picking one unlocks it)
+const TYPE_WEIGHT = { laser: 30, cryo: 22, plasma: 20, tesla: 15, rail: 13 };
+const weighted = obj => {
+  const entries = Object.entries(obj), total = entries.reduce((s, [, w]) => s + w, 0);
+  let r = Math.random() * total;
+  for (const [k, w] of entries) if ((r -= w) < 0) return k;
+  return entries[0][0];
+};
 
 const TARGET_MODES = ['FIRST', 'LAST', 'STRONG', 'CLOSE'];
 const SPEEDS = [1, 2, 3];
@@ -97,9 +171,10 @@ class UIScene extends Phaser.Scene {
 
   // Sci-fi framed panel with corner brackets. Returns the background rect.
   panel(x, y, w, h, title, parent, depth = 10, fill = C.panel) {
-    const r = this.add.rectangle(x, y, w, h, fill, 0.95).setOrigin(0).setStrokeStyle(1, C.edge);
+    const r = this.add.rectangle(x, y, w, h, fill, 0.96).setOrigin(0).setStrokeStyle(1, C.edge);
     const g = this.add.graphics();
-    const L = 8;
+    const L = 10;
+    g.fillStyle(C.accent, 0.05).fillRect(x, y, w, 24);
     g.lineStyle(2, C.accent, 0.9);
     g.lineBetween(x, y, x + L, y); g.lineBetween(x, y, x, y + L);
     g.lineBetween(x + w, y, x + w - L, y); g.lineBetween(x + w, y, x + w, y + L);
@@ -112,17 +187,32 @@ class UIScene extends Phaser.Scene {
   }
 
   button(parent, x, y, w, h, label, onClick, { size = 14, color = C.accent, depth = 10 } = {}) {
-    const r = this.add.rectangle(x, y, w, h, 0x0c1a2e).setOrigin(0).setStrokeStyle(1, color, 0.8)
+    const IDLE = 0x0c1a2e, HOVER = 0x13304c;
+    const r = this.add.rectangle(x, y, w, h, IDLE).setOrigin(0).setStrokeStyle(1, color, 0.7)
       .setInteractive({ useHandCursor: true });
+    const bar = this.add.rectangle(x, y + h - 2, w, 2, color, 1).setOrigin(0).setAlpha(0);
     const t = this.txt(x + w / 2, y + h / 2, label, { fontSize: size + 'px', color: hex(color), fontStyle: 'bold', align: 'center' })
       .setOrigin(0.5);
-    const b = { r, t, enabled: true };
-    r.on('pointerover', () => { if (b.enabled) r.setFillStyle(0x13304c); });
-    r.on('pointerout', () => r.setFillStyle(0x0c1a2e));
-    r.on('pointerdown', () => { if (b.enabled) onClick(); });
-    b.setEnabled = on => { b.enabled = on; r.setAlpha(on ? 1 : 0.35); t.setAlpha(on ? 1 : 0.35); return b; };
-    b.setLabel = s => { t.setText(s); return b; };
-    if (parent) parent.add([r, t]); else { r.setDepth(depth); t.setDepth(depth + 1); }
+    const b = { r, t, enabled: true, hover: false };
+    const paint = () => {
+      const lit = b.enabled && b.hover;
+      r.setFillStyle(lit ? HOVER : IDLE).setStrokeStyle(1, color, lit ? 1 : 0.7);
+      bar.setAlpha(lit ? 0.85 : 0);
+    };
+    r.on('pointerover', () => { b.hover = true; paint(); });
+    r.on('pointerout', () => { b.hover = false; paint(); });
+    r.on('pointerdown', () => {
+      if (!b.enabled) return;
+      r.setFillStyle(color, 0.35);
+      this.time.delayedCall(90, () => { if (r.active) paint(); });
+      onClick();
+    });
+    b.setEnabled = on => {
+      if (b.enabled === on) return b;
+      b.enabled = on; r.setAlpha(on ? 1 : 0.35); t.setAlpha(on ? 1 : 0.35); paint(); return b;
+    };
+    b.setLabel = s => { if (t.text !== s) t.setText(s); return b; };
+    if (parent) parent.add([r, bar, t]); else { r.setDepth(depth); bar.setDepth(depth); t.setDepth(depth + 1); }
     return b;
   }
 
@@ -138,20 +228,47 @@ class UIScene extends Phaser.Scene {
     parent.add(objs);
   }
 
-  floatText(x, y, msg, color, size = 13) {
-    const t = this.txt(x, y, msg, { fontSize: size + 'px', color, fontStyle: 'bold', stroke: '#000', strokeThickness: 3 })
-      .setOrigin(0.5).setDepth(15);
-    this.tweens.add({ targets: t, y: y - 28, alpha: 0, duration: 900, onComplete: () => t.destroy() });
+  hexPoints(cx, cy, r) {
+    return [...Array(6)].map((_, i) => ({ x: cx + r * Math.cos(Math.PI / 3 * i + Math.PI / 6), y: cy + r * Math.sin(Math.PI / 3 * i + Math.PI / 6) }));
   }
 
-  ring(x, y, r, color, alpha = 0.5, dur = 300) {
-    const c = this.add.circle(x, y, r).setStrokeStyle(2, color, alpha).setDepth(4);
-    this.tweens.add({ targets: c, scale: 1.6, alpha: 0, duration: dur, onComplete: () => c.destroy() });
+  floatText(x, y, msg, color, size = 13, depth = 15) {
+    const t = this.txt(x, y, msg, { fontSize: size + 'px', color, fontStyle: 'bold', stroke: '#000', strokeThickness: 3 })
+      .setOrigin(0.5).setDepth(depth).setScale(0.6);
+    this.tweens.add({ targets: t, scale: 1, duration: 140, ease: 'Back.easeOut' });
+    this.tweens.add({ targets: t, y: y - 30, alpha: 0, delay: 250, duration: 750, ease: 'Quad.easeIn', onComplete: () => t.destroy() });
+  }
+
+  ring(x, y, r, color, alpha = 0.5, dur = 300, depth = 4) {
+    const c = this.add.circle(x, y, r).setStrokeStyle(2, color, alpha).setDepth(depth);
+    this.tweens.add({ targets: c, scale: 1.7, alpha: 0, duration: dur, ease: 'Quad.easeOut', onComplete: () => c.destroy() });
+  }
+
+  // Soft round particle used by every burst
+  makeTextures() {
+    if (this.textures.exists('spark')) return;
+    const g = this.make.graphics({ x: 0, y: 0 }, false);
+    g.fillStyle(0xffffff, 0.35).fillCircle(8, 8, 8);
+    g.fillStyle(0xffffff, 1).fillCircle(8, 8, 4);
+    g.generateTexture('spark', 16, 16);
+    g.destroy();
+  }
+
+  burst(x, y, color, n = 10, depth = 4) {
+    const key = color + ':' + depth;
+    let em = this.emitters[key];
+    if (!em) {
+      em = this.emitters[key] = this.add.particles(0, 0, 'spark', {
+        speed: { min: 40, max: 170 }, lifespan: { min: 220, max: 520 }, scale: { start: 0.55, end: 0 },
+        alpha: { start: 1, end: 0 }, tint: color, blendMode: 'ADD', emitting: false,
+      }).setDepth(depth);
+    }
+    em.explode(n, x, y);
   }
 
   setupCamera() {
     this.cameras.main.setZoom(S).centerOn(W / 2, H / 2);
-    this.cameras.main.fadeIn(250, 5, 8, 15);
+    this.cameras.main.fadeIn(300, 5, 8, 15);
   }
 
   // Fade out, then switch scenes
@@ -179,6 +296,8 @@ class Menu extends UIScene {
   create() {
     this.leaving = false;
     this.helpC = null;
+    this.emitters = {};
+    this.makeTextures();
     this.setupCamera();
 
     // Background: grid + two conduits with drifting drones
@@ -202,13 +321,15 @@ class Menu extends UIScene {
     scan.fillStyle(0x000000, 0.12);
     for (let y = 0; y < H; y += 3) scan.fillRect(0, y, W, 1);
 
-    // Title
+    // Title: drops in, then a glow pulse
     const cx = W / 2, d = 10;
     const glow = this.txt(cx, 168, GAME_TITLE, { fontSize: '56px', fontStyle: 'bold', color: hex(C.accent) })
-      .setOrigin(0.5).setAlpha(0.3).setScale(1.03).setDepth(d);
-    this.txt(cx, 168, GAME_TITLE, { fontSize: '56px', fontStyle: 'bold', color: '#e6fbff' }).setOrigin(0.5).setDepth(d);
-    this.tweens.add({ targets: glow, alpha: 0.12, duration: 1400, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
-    this.txt(cx, 214, '// SECTOR DEFENSE PROTOCOL', { fontSize: '13px', color: hex(C.dim) }).setOrigin(0.5).setDepth(d);
+      .setOrigin(0.5).setAlpha(0).setScale(1.03).setDepth(d);
+    const title = this.txt(cx, 140, GAME_TITLE, { fontSize: '56px', fontStyle: 'bold', color: '#e6fbff' }).setOrigin(0.5).setDepth(d).setAlpha(0);
+    this.tweens.add({ targets: title, y: 168, alpha: 1, duration: 600, ease: 'Cubic.easeOut' });
+    this.tweens.add({ targets: glow, alpha: { from: 0.3, to: 0.1 }, delay: 600, duration: 1400, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
+    const sub = this.txt(cx, 214, '// SECTOR DEFENSE PROTOCOL', { fontSize: '13px', color: hex(C.dim) }).setOrigin(0.5).setDepth(d).setAlpha(0);
+    this.tweens.add({ targets: sub, alpha: 1, delay: 300, duration: 600 });
 
     // Menu panel
     this.panel(cx - 160, 250, 320, 210, null, null, d);
@@ -237,31 +358,35 @@ class Menu extends UIScene {
   toggleHelp() {
     if (this.helpC) {
       const c = this.helpC; this.helpC = null;
-      this.time.delayedCall(0, () => c.destroy());
+      this.tweens.add({ targets: c, alpha: 0, duration: 120, onComplete: () => c.destroy() });
       return;
     }
-    const c = this.helpC = this.add.container(0, 0).setDepth(50);
+    const c = this.helpC = this.add.container(0, 0).setDepth(50).setAlpha(0);
+    this.tweens.add({ targets: c, alpha: 1, duration: 150 });
     const dim = this.add.rectangle(0, 0, W, H, 0x000000, 0.7).setOrigin(0).setInteractive();
     dim.on('pointerdown', () => this.toggleHelp());
     c.add(dim);
-    const px = W / 2 - 310, py = 40, pw = 620, ph = H - 80;
+    const px = W / 2 - 310, py = 24, pw = 620, ph = H - 48;
     this.panel(px, py, pw, ph, null, c).setInteractive();
-    c.add(this.txt(px + 24, py + 18, '// HOW TO PLAY', { fontSize: '16px', fontStyle: 'bold', color: '#ffffff' }));
+    c.add(this.txt(px + 24, py + 16, '// HOW TO PLAY', { fontSize: '16px', fontStyle: 'bold', color: '#ffffff' }));
     const sections = [
       ['OBJECTIVE', 'Hostile drones follow the glowing conduit. Each one that reaches the end damages your core. Survive as many waves as you can.'],
-      ['SUPPLY DEPOT', 'Before every wave you visit the shop. Buy turret cards and augments (permanent upgrades for this run), unlock new turret types, or reroll for fresh offers.'],
-      ['CARDS', 'Everything you buy goes to your hand. Select a card, then click the grid to deploy it. You can only deploy what you own. Between waves you can recall turrets back to your hand.'],
+      ['YOUR DECK', `Every card you own lives in your deck. Each build phase you draw ${HAND_SIZE} cards. Unplayed cards are discarded when the next wave ends, and the discard pile is reshuffled when the deck runs dry. Pay credits to DRAW extra cards.`],
+      ['SUPPLY DEPOT', 'Between waves, buy booster packs: open one and pick turret cards to shuffle into your deck (new turret types unlock this way).'],
+      ['AUGMENTS', `Augments are passive upgrades. You can hold ${MAX_AUGS} at a time: sell one to make room. Many reward a build, such as stacking one turret type, elevating tiles or upgrading to MK III, and some grow stronger while held.`],
+      ['DEPLOYING', `Select a card, then click the grid. Only ${BASE_SLOTS} turrets fit on the field, and MK I turrets are weak: upgrade them (MK III hits 4x as hard). Recall turrets to your hand between waves, or sell them (the card is lost).`],
+      ['REROUTE', `Every ${SHIFT_EVERY} waves the conduit is rerouted. The new route is previewed with orange dashes one wave ahead. Turrets in its way return to your hand.`],
       ['TERRAIN', 'Debris blocks building: clear it with DEMOLISH. Elevated tiles give turrets +50% range: raise more with ELEVATE.'],
-      ['CONTROLS', '1-9 select card · SPACE launch wave · F speed · U upgrade · R reroll · ESC close · right-click deselect'],
+      ['CONTROLS', '1-9 select card · D draw · SPACE launch · F speed · U upgrade · R reroll · ESC close · right-click cancel'],
     ];
-    let y = py + 54;
+    let y = py + 50;
     for (const [head, body] of sections) {
       c.add(this.txt(px + 24, y, head, { fontSize: '11px', color: hex(C.accent) }));
-      const t = this.txt(px + 24, y + 16, body, { fontSize: '12px', color: '#d8f6ff', wordWrap: { width: pw - 48 }, lineSpacing: 4 });
+      const t = this.txt(px + 24, y + 15, body, { fontSize: '12px', color: '#d8f6ff', wordWrap: { width: pw - 48 }, lineSpacing: 3 });
       c.add(t);
-      y += 16 + t.height + 16;
+      y += 15 + t.height + 11;
     }
-    this.button(c, px + pw - 144, py + ph - 48, 120, 30, 'CLOSE [ESC]', () => this.toggleHelp(), { size: 12 });
+    this.button(c, px + pw - 144, py + ph - 44, 120, 30, 'CLOSE [ESC]', () => this.toggleHelp(), { size: 12 });
   }
 
   update(_, delta) {
@@ -301,26 +426,43 @@ class Game extends UIScene {
   create() {
     this.leaving = false;
     this.setupCamera();
+    this.emitters = {};
+    this.makeTextures();
 
-    this.state = { gold: 100, lives: 20, wave: 0 };
-    this.mods = { dmg: 1, range: 1, rate: 1, cost: 1, bounty: 1, interest: 0, splash: 1, slow: 1, slowTime: 1, crit: 0, chain: 0 };
-    this.stats = { kills: 0, leaks: 0, earned: 0, built: 0, dealt: 0 };
-    this.perks = [];
+    this.state = { gold: 120, lives: 20, wave: 0 };
+    this.augs = [];              // held augment instances: { id, def, price, kills, stacks }
+    this.recomputeMods();
+    this.stats = { kills: 0, leaks: 0, earned: 0, built: 0, dealt: 0, reroutes: 0 };
     this.unlocked = { laser: true };
-    this.hand = [{ type: 'laser', level: 1 }, { type: 'laser', level: 1 }];
-    this.enemies = []; this.towers = []; this.bullets = []; this.beams = [];
+    // Deck: draw pile (top = end of array), discard pile, and the hand.
+    // Starting utilities go to the bottom so the opening hand favours turrets.
+    this.drawPile = START_DECK.map(type => ({ type, level: 1 })).reverse();
+    this.discard = [];
+    this.hand = [];
+    this.handCards = []; this.handEmpty = null; this.incoming = new Map();
+    this.selCard = null;
+    this.drawnThisRound = false; this.extraDraws = 0;
+
+    this.enemies = []; this.towers = []; this.bullets = []; this.beams = []; this.flashes = [];
     this.towerAt = {};
-    this.selected = null;        // hand card key "type:level" being deployed
     this.selTower = null;        // placed tower shown in sidebar
     this.hoverTile = null;
     this.waveActive = false; this.shopOpen = false; this.gameOver = false; this.paused = false;
-    this.statsPanel = null; this.shopC = null; this.handC = null;
-    this.toSpawn = []; this.spawnTimer = 0; this.spawnGap = 800; this.hpScale = 1;
-    this.speedIdx = 0; this.now = 0;
+    this.busy = false; this.busyLabel = '';
+    this.statsPanel = null; this.shopC = null; this.pileTip = null; this.packC = null; this.augTip = null; this.augChips = [];
+    this.toSpawn = []; this.spawnTimer = 0; this.spawnGap = 800; this.hpScale = 1; this.waveTotal = 0;
+    this.speedIdx = 0; this.now = 0; this.flowT = 0;
+    this.nextCells = null; this.nextSet = null;
+    this.shownGold = this.state.gold; this.lastGold = this.state.gold; this.lastLives = this.state.lives;
 
     this.genMap();
     this.mapGfx = this.add.graphics().setDepth(0);
+    this.pathGfx = this.add.graphics().setDepth(0.5);
+    this.ghostGfx = this.add.graphics().setDepth(0.6);
+    this.flowGfx = this.add.graphics().setDepth(1);
     this.drawMap();
+    this.drawPath(1);
+    this.tweens.add({ targets: this.ghostGfx, alpha: { from: 1, to: 0.35 }, duration: 700, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
 
     this.rangeGfx = this.add.graphics().setDepth(5);
     this.fxGfx = this.add.graphics().setDepth(4);
@@ -328,11 +470,14 @@ class Game extends UIScene {
     const scan = this.add.graphics().setDepth(7);
     scan.fillStyle(0x000000, 0.12);
     for (let y = TOP; y < BOT_Y; y += 3) scan.fillRect(0, y, W, 1);
+    // Red edge flash when something leaks into the core
+    this.leakFx = this.add.rectangle(W / 2, TOP + MAP_H / 2, W - 6, MAP_H - 6).setStrokeStyle(8, C.danger, 1).setDepth(8).setAlpha(0);
 
     this.buildTopBar();
     this.buildDock();
     this.buildSidebar();
     this.renderHand();
+    this.refreshPiles();
 
     this.input.mouse.disableContextMenu();
     this.input.on('pointermove', p => this.onMove(p));
@@ -342,10 +487,12 @@ class Game extends UIScene {
       kb.on('keydown-' + k, () => { const card = this.handList[i]; if (card) this.selectCard(card); }));
     kb.on('keydown-SPACE', () => this.startWave());
     kb.on('keydown-F', () => this.cycleSpeed());
-    kb.on('keydown-R', () => { if (this.shopOpen) this.reroll(); });
+    kb.on('keydown-D', () => this.buyDraw());
+    kb.on('keydown-R', () => { if (this.shopOpen && !this.packC) this.reroll(); });
     kb.on('keydown-U', () => { if (this.selTower && !this.paused && !this.shopOpen) this.upgradeTower(this.selTower); });
     kb.on('keydown-ESC', () => {
       if (this.statsPanel) this.toggleStats();
+      else if (this.packC) this.closePack();
       else if (this.shopOpen) this.closeShop();
       else if (this.selTower) this.closeSidebar();
       else if (this.selected) { this.selected = null; this.renderHand(); }
@@ -357,21 +504,9 @@ class Game extends UIScene {
 
   // ---------- map ----------
   genMap() {
-    this.grid = [...Array(ROWS)].map(() => Array(COLS).fill(0)); // 0 open, 1 path, 2 debris
-    let x = 0, y = Phaser.Math.Between(2, ROWS - 3), lastTurn = 0;
-    const cells = [[x, y]];
-    while (x < COLS - 1) {
-      if (x - lastTurn >= 2 && x < COLS - 2 && Math.random() < 0.45) {
-        const ty = Phaser.Math.Between(1, ROWS - 2);
-        if (Math.abs(ty - y) >= 2) {
-          const dir = Math.sign(ty - y);
-          while (y !== ty) { y += dir; cells.push([x, y]); }
-          lastTurn = x;
-        }
-      }
-      x++; cells.push([x, y]);
-    }
-    for (const [cx, cy] of cells) this.grid[cy][cx] = 1;
+    this.grid = [...Array(ROWS)].map(() => Array(COLS).fill(OPEN));
+    this.pathCells = null;
+    this.applyPath(this.makePathCells());
     for (let r = 0; r < ROWS; r++)
       for (let c = 0; c < COLS; c++)
         if (this.grid[r][c] === OPEN && Math.random() < 0.07) this.grid[r][c] = DEBRIS;
@@ -387,51 +522,216 @@ class Game extends UIScene {
         cy = Phaser.Math.Clamp(cy + Phaser.Math.Between(-1, 1), 0, ROWS - 1);
       }
     }
+  }
 
+  // A left-to-right route of grid cells. `avoid` = previous route: the new one enters on a different row.
+  makePathCells(avoid) {
+    const prevY = avoid ? avoid[0][1] : null;
+    let y;
+    do { y = Phaser.Math.Between(2, ROWS - 3); } while (prevY !== null && Math.abs(y - prevY) < 3);
+    let x = 0, lastTurn = 0;
+    const cells = [[x, y]];
+    while (x < COLS - 1) {
+      if (x - lastTurn >= 2 && x < COLS - 2 && Math.random() < 0.5) {
+        const ty = Phaser.Math.Between(1, ROWS - 2);
+        if (Math.abs(ty - y) >= 2) {
+          const dir = Math.sign(ty - y);
+          while (y !== ty) { y += dir; cells.push([x, y]); }
+          lastTurn = x;
+        }
+      }
+      x++; cells.push([x, y]);
+    }
+    return cells;
+  }
+
+  // Writes a route into the grid (old route tiles become open ground). Returns turrets now standing on it.
+  applyPath(cells) {
+    if (this.pathCells) for (const [c, r] of this.pathCells) this.grid[r][c] = OPEN;
+    const bumped = [];
+    for (const [c, r] of cells) {
+      const t = this.towerAt[c + ',' + r];
+      if (t) bumped.push(t);
+      this.grid[r][c] = PATH;
+    }
+    this.pathCells = cells;
+    this.pathSet = new Set(cells.map(([c, r]) => c + ',' + r));
     this.path = cells.map(([cx, cy]) => [cx * TILE + TILE / 2, TOP + cy * TILE + TILE / 2]);
     this.path.unshift([-TILE, this.path[0][1]]);
     this.path.push([W + TILE, this.path[this.path.length - 1][1]]);
+    this.pathCum = [0];
+    for (let i = 1; i < this.path.length; i++) {
+      const [ax, ay] = this.path[i - 1], [bx, by] = this.path[i];
+      this.pathCum.push(this.pathCum[i - 1] + Math.hypot(bx - ax, by - ay));
+    }
+    this.pathLen = this.pathCum[this.pathCum.length - 1];
+    return bumped;
   }
 
-  hexPoints(cx, cy, r) {
-    return [...Array(6)].map((_, i) => ({ x: cx + r * Math.cos(Math.PI / 3 * i + Math.PI / 6), y: cy + r * Math.sin(Math.PI / 3 * i + Math.PI / 6) }));
+  // Points of the route up to distance `len` along it
+  partialPath(len) {
+    const pts = [{ x: this.path[0][0], y: this.path[0][1] }];
+    for (let i = 1; i < this.path.length; i++) {
+      const [x, y] = this.path[i];
+      if (this.pathCum[i] <= len) { pts.push({ x, y }); continue; }
+      const [px, py] = this.path[i - 1], seg = this.pathCum[i] - this.pathCum[i - 1];
+      const u = seg ? (len - this.pathCum[i - 1]) / seg : 0;
+      pts.push({ x: px + (x - px) * u, y: py + (y - py) * u });
+      break;
+    }
+    return pts;
   }
 
-  // Redrawn whenever terrain changes (demolish / elevate).
+  tileHash(c, r, k) {
+    const s = Math.sin(c * 127.1 + r * 311.7 + k * 74.7) * 43758.5453;
+    return s - Math.floor(s);
+  }
+
+  // Terrain (everything but the route itself). Redrawn whenever terrain changes.
   drawMap() {
     const g = this.mapGfx;
     g.clear();
     g.fillStyle(C.bg).fillRect(0, TOP, W, MAP_H);
+    g.fillStyle(0x060b17);
+    for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++)
+      if ((r + c) & 1) g.fillRect(c * TILE, TOP + r * TILE, TILE, TILE);
     g.lineStyle(1, 0x0e2236, 1);
     for (let c = 0; c <= COLS; c++) g.lineBetween(c * TILE, TOP, c * TILE, BOT_Y);
     for (let r = 0; r <= ROWS; r++) g.lineBetween(0, TOP + r * TILE, W, TOP + r * TILE);
 
+    const isH = (c, r) => r >= 0 && r < ROWS && c >= 0 && c < COLS && this.grid[r][c] === HIGH;
     for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
       const px = c * TILE, py = TOP + r * TILE, t = this.grid[r][c];
-      if (t === 1) { g.fillStyle(0x0a1a2b).fillRect(px, py, TILE, TILE); }
-      else if (t === 2) {
-        const outer = this.hexPoints(px + 20, py + 20, 14), inner = this.hexPoints(px + 20, py + 20, 7);
-        g.fillStyle(0x141a2e).fillPoints(outer, true);
-        g.lineStyle(1, 0xff2bd6, 0.35).strokePoints(outer, true);
-        g.fillStyle(0x222b45).fillPoints(inner, true);
-      } else if (t === HIGH) {
-        // Raised plateau: lit top/left edges, shadowed bottom/right, marker in the corner
-        g.fillStyle(0x0f2c44).fillRect(px + 1, py + 1, TILE - 2, TILE - 2);
-        g.lineStyle(2, 0x3f9fd0, 0.7);
-        g.lineBetween(px + 2, py + 2, px + TILE - 2, py + 2);
-        g.lineBetween(px + 2, py + 2, px + 2, py + TILE - 2);
-        g.lineStyle(2, 0x02050a, 1);
-        g.lineBetween(px + 2, py + TILE - 2, px + TILE - 2, py + TILE - 2);
-        g.lineBetween(px + TILE - 2, py + 2, px + TILE - 2, py + TILE - 2);
-        g.fillStyle(0x9dff5a, 0.6).fillTriangle(px + 34, py + 5, px + 38, py + 11, px + 30, py + 11);
-      } else {
-        g.fillStyle(0x17425f).fillRect(px + 19, py + 19, 2, 2);
+      if (t === OPEN) g.fillStyle(0x17425f).fillRect(px + 19, py + 19, 2, 2);
+      else if (t === DEBRIS) this.drawRubble(g, c, r);
+    }
+    // Plateau shadows fall down-right onto lower ground
+    for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
+      if (!isH(c, r)) continue;
+      const px = c * TILE, py = TOP + r * TILE;
+      if (r + 1 < ROWS && !isH(c, r + 1)) g.fillStyle(0x000000, 0.45).fillRect(px + 4, py + TILE, TILE, 6);
+      if (c + 1 < COLS && !isH(c + 1, r)) g.fillStyle(0x000000, 0.3).fillRect(px + TILE, py + 4, 5, TILE);
+    }
+    for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) if (isH(c, r)) this.drawPlateau(g, c, r, isH);
+  }
+
+  // Raised block: neighbouring elevated tiles merge into one plateau with a lit rim and a cliff face.
+  drawPlateau(g, c, r, isH) {
+    const LIP = 7, px = c * TILE, py = TOP + r * TILE;
+    const n = isH(c, r - 1), s = isH(c, r + 1), w = isH(c - 1, r), e = isH(c + 1, r);
+    const x0 = px + (w ? 0 : 2), x1 = px + TILE - (e ? 0 : 2);
+    const y0 = py + (n ? 0 : 2), yTop = py + TILE - (s ? 0 : LIP), y1 = py + TILE - (s ? 0 : 1);
+    if (!s) {
+      // cliff face with rock strata
+      g.fillStyle(0x0a2127).fillRect(x0, yTop, x1 - x0, y1 - yTop);
+      g.fillStyle(0x10323a).fillRect(x0, yTop, x1 - x0, 2);
+      g.lineStyle(1, 0x04131a, 1);
+      for (let vx = x0 + 4 + Math.floor(this.tileHash(c, r, 1) * 5); vx < x1 - 2; vx += 7) g.lineBetween(vx, yTop + 2, vx, y1);
+    }
+    // top face + bevel light on the exposed top/left edges
+    g.fillStyle(0x15404b).fillRect(x0, y0, x1 - x0, yTop - y0);
+    g.fillStyle(0x1d5562);
+    if (!n) g.fillRect(x0, y0, x1 - x0, 3);
+    if (!w) g.fillRect(x0, y0, 3, yTop - y0);
+    g.fillStyle(0x0f313a);
+    if (!e) g.fillRect(x1 - 3, y0, 3, yTop - y0);
+    // faint survey dots + chevron marker
+    g.fillStyle(C.high, 0.14);
+    for (const [dx, dy] of [[8, 8], [32, 8], [8, 30], [32, 30]]) if (py + dy < yTop - 2) g.fillRect(px + dx - 1, py + dy - 1, 2, 2);
+    const mx = px + TILE / 2, my = (y0 + yTop) / 2;
+    g.lineStyle(1.5, C.high, 0.35);
+    g.lineBetween(mx - 5, my + 3, mx, my - 2); g.lineBetween(mx, my - 2, mx + 5, my + 3);
+    // rims
+    g.lineStyle(1.5, C.high, 0.75);
+    if (!n) g.lineBetween(x0, y0, x1, y0);
+    if (!w) g.lineBetween(x0, y0, x0, s ? py + TILE : y1);
+    g.lineStyle(1.5, C.high, 0.3);
+    if (!e) g.lineBetween(x1, y0, x1, s ? py + TILE : y1);
+    if (!s) { g.lineStyle(1.5, C.high, 0.9); g.lineBetween(x0, yTop, x1, yTop); }
+  }
+
+  drawRubble(g, c, r) {
+    const px = c * TILE, py = TOP + r * TILE, h = k => this.tileHash(c, r, k);
+    g.fillStyle(0x0a0e1a, 1).fillCircle(px + 20, py + 21, 15);
+    g.lineStyle(1, 0xff2bd6, 0.22).strokeCircle(px + 20, py + 21, 15);
+    for (let k = 0; k < 4; k++) {
+      const cx = px + 11 + h(k) * 18, cy = py + 13 + h(k + 10) * 16, rad = k === 0 ? 7 + h(k + 20) * 3 : 3 + h(k + 20) * 3;
+      const pts = [...Array(6)].map((_, i) => {
+        const a = i / 6 * Math.PI * 2 + h(k + 30) * 2, rr = rad * (0.7 + h(k * 7 + i + 40) * 0.5);
+        return { x: cx + Math.cos(a) * rr, y: cy + Math.sin(a) * rr * 0.8 };
+      });
+      g.fillStyle(k === 0 ? 0x242d48 : 0x1a2138).fillPoints(pts, true);
+      g.lineStyle(1, 0x3d4a6e, 0.7).strokePoints(pts, true);
+    }
+    g.fillStyle(0xff2bd6, 0.7).fillCircle(px + 9 + h(50) * 22, py + 9 + h(51) * 22, 1.3);
+  }
+
+  // The route: channel tiles + glowing conduit. f < 1 draws only the first part (reveal animation).
+  drawPath(f = 1) {
+    this.pathReveal = f;
+    const g = this.pathGfx;
+    g.clear();
+    if (f <= 0) return;
+    const cells = this.pathCells, n = Math.min(cells.length, Math.ceil(cells.length * f)), set = this.pathSet;
+    for (let i = 0; i < n; i++) {
+      const [c, r] = cells[i], px = c * TILE, py = TOP + r * TILE;
+      g.fillStyle(0x091827).fillRect(px, py, TILE, TILE);
+      g.fillStyle(0x0c2033).fillRect(px + 5, py + 5, TILE - 10, TILE - 10);
+    }
+    g.lineStyle(1, 0x24577a, 0.9);
+    for (let i = 0; i < n; i++) {
+      const [c, r] = cells[i], px = c * TILE + 0.5, py = TOP + r * TILE + 0.5, e = TILE - 1;
+      if (!set.has(c + ',' + (r - 1))) g.lineBetween(px, py, px + e, py);
+      if (!set.has(c + ',' + (r + 1))) g.lineBetween(px, py + e, px + e, py + e);
+      if (!set.has((c - 1) + ',' + r) && c > 0) g.lineBetween(px, py, px, py + e);
+      if (!set.has((c + 1) + ',' + r) && c < COLS - 1) g.lineBetween(px + e, py, px + e, py + e);
+    }
+    const pts = this.partialPath(f * this.pathLen);
+    if (pts.length > 1) {
+      g.lineStyle(18, C.accent, 0.04).strokePoints(pts);
+      g.lineStyle(7, C.accent, 0.1).strokePoints(pts);
+      g.lineStyle(1.5, C.accent, 0.65).strokePoints(pts);
+    }
+    if (f < 1) {
+      const p = pts[pts.length - 1];
+      g.fillStyle(C.accent, 0.25).fillCircle(p.x, p.y, 10);
+      g.fillStyle(0xffffff, 0.95).fillCircle(p.x, p.y, 3);
+      return;
+    }
+    // entry gate (red) and core gate (green)
+    const ey = this.path[1][1], xy = this.path[this.path.length - 2][1];
+    g.fillStyle(C.danger, 0.18).fillRect(0, ey - 18, 8, 36);
+    g.fillStyle(C.danger, 0.9).fillRect(0, ey - 18, 3, 36);
+    g.fillStyle(C.ok, 0.18).fillRect(MAP_W - 8, xy - 18, 8, 36);
+    g.fillStyle(C.ok, 0.9).fillRect(MAP_W - 3, xy - 18, 3, 36);
+  }
+
+  // Next route preview: orange dashes and tinted tiles
+  planNextPath() {
+    this.nextCells = this.makePathCells(this.pathCells);
+    this.nextSet = new Set(this.nextCells.map(([c, r]) => c + ',' + r));
+    this.drawGhost();
+  }
+
+  drawGhost() {
+    const g = this.ghostGfx;
+    g.clear();
+    if (!this.nextCells) return;
+    for (const [c, r] of this.nextCells) {
+      if (this.pathSet.has(c + ',' + r)) continue;
+      g.fillStyle(C.route, 0.08).fillRect(c * TILE + 2, TOP + r * TILE + 2, TILE - 4, TILE - 4);
+    }
+    const pts = this.nextCells.map(([c, r]) => [c * TILE + TILE / 2, TOP + r * TILE + TILE / 2]);
+    pts.unshift([0, pts[0][1]]);
+    pts.push([MAP_W, pts[pts.length - 1][1]]);
+    g.lineStyle(2, C.route, 0.75);
+    for (let i = 1; i < pts.length; i++) {
+      const [ax, ay] = pts[i - 1], [bx, by] = pts[i], len = Math.hypot(bx - ax, by - ay);
+      for (let d = 0; d < len; d += 12) {
+        const u0 = d / len, u1 = Math.min(1, (d + 6) / len);
+        g.lineBetween(ax + (bx - ax) * u0, ay + (by - ay) * u0, ax + (bx - ax) * u1, ay + (by - ay) * u1);
       }
     }
-    const pts = this.path.map(([x, y]) => ({ x, y }));
-    g.lineStyle(16, C.accent, 0.05).strokePoints(pts);
-    g.lineStyle(6, C.accent, 0.1).strokePoints(pts);
-    g.lineStyle(1.5, C.accent, 0.6).strokePoints(pts);
   }
 
   // ---------- top bar ----------
@@ -439,54 +739,368 @@ class Game extends UIScene {
     const d = 10;
     this.add.rectangle(0, 0, W, TOP, C.bar).setOrigin(0).setDepth(d);
     this.add.rectangle(0, TOP - 1, W, 1, C.edge).setOrigin(0).setDepth(d);
+    this.waveProg = this.add.rectangle(0, TOP - 2, W, 2, C.danger).setOrigin(0).setDepth(d + 1).setScale(0, 1);
     const chip = (x, label, color = '#ffffff') => {
       this.txt(x, 6, label, { fontSize: '10px', color: hex(C.dim) }).setDepth(d);
-      return this.txt(x, 18, '', { fontSize: '16px', fontStyle: 'bold', color }).setDepth(d);
+      return this.txt(x, 27, '', { fontSize: '16px', fontStyle: 'bold', color }).setOrigin(0, 0.5).setDepth(d);
     };
     this.creditsT = chip(16, 'CREDITS', hex(C.credit));
-    this.coreT = chip(126, 'CORE');
-    this.waveT = chip(206, 'WAVE');
-    this.hostT = chip(276, 'HOSTILES');
-    // Phase label sits centered between the readouts (end ~345) and the right-anchored buttons
-    this.phaseT = this.txt((345 + W - 302) / 2, TOP / 2, '', { fontSize: '12px', color: hex(C.accent) }).setOrigin(0.5).setDepth(d);
-    this.shopBtn = this.button(null, W - 302, 8, 92, 28, 'SHOP', () => this.shopOpen ? this.closeShop() : this.openShop(false),
+    this.coreT = chip(96, 'CORE');
+    this.waveT = chip(150, 'WAVE');
+    this.hostT = chip(200, 'HOSTILES');
+    this.slotsT = chip(262, 'TURRETS');
+    this.rerouteT = chip(324, 'REROUTE AFTER');
+    // Phase label sits centered between the readouts (end ~400) and the right-anchored buttons
+    const bw = 76, bx = W - 8 - bw * 3 - 12;
+    this.phaseT = this.txt((416 + bx) / 2, BAR1 / 2, '', { fontSize: '11px', color: hex(C.accent) }).setOrigin(0.5).setDepth(d);
+    this.shopBtn = this.button(null, bx, 8, bw, 28, 'SHOP', () => this.shopOpen ? this.closeShop() : this.openShop(false),
       { size: 13, depth: d, color: C.credit });
-    this.statsBtn = this.button(null, W - 202, 8, 92, 28, 'STATS', () => this.toggleStats(), { size: 13, depth: d });
-    this.ffBtn = this.button(null, W - 102, 8, 92, 28, '', () => this.cycleSpeed(), { size: 13, depth: d });
+    this.statsBtn = this.button(null, bx + bw + 6, 8, bw, 28, 'STATS', () => this.toggleStats(), { size: 13, depth: d });
+    this.ffBtn = this.button(null, bx + (bw + 6) * 2, 8, bw, 28, '', () => this.cycleSpeed(), { size: 13, depth: d });
+
+    // Row 2: held augments
+    this.add.rectangle(0, BAR1, W, 1, C.edge, 0.5).setOrigin(0).setDepth(d);
+    this.augLabel = this.txt(16, BAR1 + 14, '', { fontSize: '10px', color: hex(C.dim) }).setOrigin(0, 0.5).setDepth(d);
+    this.augStrip = this.add.container(0, 0).setDepth(d);
+    this.renderAugStrip();
   }
 
   cycleSpeed() { this.speedIdx = (this.speedIdx + 1) % SPEEDS.length; }
 
-  // ---------- bottom dock: hand + launch ----------
+  // ---------- augments ----------
+  recomputeMods() {
+    const m = { ...BASE_MODS };
+    for (const a of this.augs) if (a.def.mods) a.def.mods(m, this, a);
+    this.mods = m;
+  }
+
+  // Sum of an augment hook's per-turret bonuses (e.g. 'tdmg' → +0.4 = +40% damage)
+  towerBonus(t, kind, lvl = t.level) {
+    let b = 0;
+    for (const a of this.augs) if (a.def[kind]) b += a.def[kind](t, this, a, lvl);
+    return b;
+  }
+
+  fieldTypes() { return new Set(this.towers.map(t => t.type)).size; }
+  augsFull() { return this.augs.length >= MAX_AUGS; }
+  augPrice(id) { return RARITY[AUGMENTS[id].rarity].price + (this.state.wave + 1) * 2; }
+
+  addAug(id, price) {
+    if (this.augsFull()) return false;
+    this.augs.push({ id, def: AUGMENTS[id], price, kills: 0, stacks: 0, isNew: true });
+    this.recomputeMods();
+    this.renderAugStrip();
+    return true;
+  }
+
+  sellAug(a) {
+    const i = this.augs.indexOf(a);
+    if (i < 0) return;
+    this.augs.splice(i, 1);
+    const refund = Math.floor(a.price / 2);
+    this.state.gold += refund;
+    this.recomputeMods();
+    this.hideAugTip();
+    this.renderAugStrip();
+    this.floatText(W / 2, BAR1 + 40, `SOLD ${a.def.name.toUpperCase()}  +$${refund}`, hex(C.credit), 12, 30);
+    this.refreshShop();
+    if (this.packC) this.time.delayedCall(0, () => this.packC && this.renderPack());
+  }
+
+  // Random augment ids not already held (or excluded), rarity-weighted, respecting `req`
+  rollAugs(n, exclude = []) {
+    const out = [];
+    for (let i = 0; i < n; i++) {
+      const held = new Set([...this.augs.map(a => a.id), ...exclude, ...out]);
+      const ok = id => !held.has(id) && (!AUGMENTS[id].req || this.unlocked[AUGMENTS[id].req]);
+      let pool = [];
+      for (let tries = 0; tries < 4 && !pool.length; tries++) {
+        const r = weighted(Object.fromEntries(Object.entries(RARITY).map(([k, v]) => [k, v.weight])));
+        pool = Object.keys(AUGMENTS).filter(id => AUGMENTS[id].rarity === r && ok(id));
+      }
+      if (!pool.length) pool = Object.keys(AUGMENTS).filter(ok);
+      if (!pool.length) break;
+      out.push(Phaser.Utils.Array.GetRandom(pool));
+    }
+    return out;
+  }
+
+  // In-game strip: one chip per slot with a live value, tooltip on hover
+  renderAugStrip() {
+    const c = this.augStrip;
+    c.removeAll(true);
+    this.augChips = [];
+    this.augLabel.setText(`AUGMENTS ${this.augs.length}/${MAX_AUGS}`).setColor(this.augsFull() ? hex(C.credit) : hex(C.dim));
+    const x0 = 110, gap = 6, cw = Math.min(170, (W - 8 - x0) / MAX_AUGS - gap), h = 20, y = BAR1 + 4;
+    for (let i = 0; i < MAX_AUGS; i++) {
+      const x = x0 + i * (cw + gap), a = this.augs[i];
+      if (!a) {
+        c.add(this.add.rectangle(x, y, cw, h, 0x000000, 0.2).setOrigin(0).setStrokeStyle(1, C.edge, 0.6));
+        c.add(this.txt(x + cw / 2, y + h / 2, 'EMPTY', { fontSize: '8px', color: hex(0x2c4a66) }).setOrigin(0.5));
+        continue;
+      }
+      const col = RARITY[a.def.rarity].color;
+      const bg = this.add.rectangle(x, y, cw, h, 0x0c1a2e).setOrigin(0).setStrokeStyle(1, col, 0.7).setInteractive();
+      const name = this.txt(x + 8, y + h / 2, a.def.name.toUpperCase(), { fontSize: '9px', fontStyle: 'bold', color: '#ffffff' }).setOrigin(0, 0.5);
+      const val = this.txt(x + cw - 5, y + h / 2, '', { fontSize: '9px', fontStyle: 'bold', color: hex(C.ok) }).setOrigin(1, 0.5);
+      const room = cw - 13 - (a.def.value ? 30 : 0);
+      if (name.width > room) name.setScale(room / name.width, 1);
+      bg.on('pointerover', () => { bg.setFillStyle(0x13304c); this.showAugTip(a, x, y + h + 4); });
+      bg.on('pointerout', () => { bg.setFillStyle(0x0c1a2e); this.hideAugTip(); });
+      c.add([bg, this.add.rectangle(x, y, 3, h, col).setOrigin(0), name, val]);
+      this.augChips.push({ a, bg, val, x, y, w: cw, h, col });
+    }
+    this.updateAugValues();
+    for (const ch of this.augChips) if (ch.a.isNew) { ch.a.isNew = false; this.augPulse(ch.a); }
+  }
+
+  updateAugValues() {
+    for (const ch of this.augChips) if (ch.a.def.value) {
+      const v = ch.a.def.value(this, ch.a);
+      if (ch.val.text !== v) ch.val.setText(v).setColor(v === 'OFF' ? hex(C.dim) : hex(C.ok));
+    }
+  }
+
+  // Flash an augment's chip when it triggers (scaling, per-wave effects)
+  augPulse(a, msg) {
+    const ch = this.augChips.find(c => c.a === a);
+    if (!ch) return;
+    this.tweens.add({ targets: ch.bg, alpha: { from: 0.3, to: 1 }, duration: 350, ease: 'Quad.easeOut' });
+    this.ring(ch.x + ch.w / 2, ch.y + ch.h / 2, 10, ch.col, 0.9, 400, 15);
+    if (msg) this.floatText(ch.x + ch.w / 2, ch.y + ch.h + 12, msg, hex(ch.col), 11, 15);
+  }
+
+  showAugTip(a, x, y) {
+    this.hideAugTip();
+    const r = RARITY[a.def.rarity];
+    const c = this.augTip = this.add.container(0, 0).setDepth(40).setAlpha(0);
+    const w = 220;
+    const t1 = this.txt(0, 0, a.def.name.toUpperCase(), { fontSize: '12px', fontStyle: 'bold', color: '#ffffff' });
+    const t2 = this.txt(0, 0, r.label + (a.def.req ? `  ·  ${TOWERS[a.def.req].name} SYNERGY` : ''), { fontSize: '9px', color: hex(r.color) });
+    const t3 = this.txt(0, 0, a.def.desc, { fontSize: '11px', color: '#d8f6ff', wordWrap: { width: w - 20 }, lineSpacing: 2 });
+    const v = a.def.value ? a.def.value(this, a) : null;
+    const t4 = this.txt(0, 0, (v ? `CURRENT ${v}   ·   ` : '') + `SELLS FOR $${Math.floor(a.price / 2)}`, { fontSize: '9px', color: hex(C.dim) });
+    const h = 52 + t3.height + 14;
+    x = Math.min(x, W - w - 6);
+    c.add(this.add.rectangle(x, y, w, h, C.panel, 0.97).setOrigin(0).setStrokeStyle(1, r.color, 0.8));
+    t1.setPosition(x + 10, y + 8); t2.setPosition(x + 10, y + 25); t3.setPosition(x + 10, y + 40); t4.setPosition(x + 10, y + h - 16);
+    c.add([t1, t2, t3, t4]);
+    this.tweens.add({ targets: c, alpha: 1, duration: 100 });
+  }
+
+  hideAugTip() { if (this.augTip) { this.augTip.destroy(); this.augTip = null; } }
+
+  // Augment as a big card (shop & augment packs)
+  drawAugCard(c, cx, cy, w, h, id, { dim = false } = {}) {
+    const def = AUGMENTS[id], r = RARITY[def.rarity], x = cx - w / 2, y = cy - h / 2;
+    const g = this.add.graphics();
+    g.fillStyle(0x000000, 0.45).fillRoundedRect(x + 2, y + 4, w, h, 10);
+    g.fillStyle(0x0d1a2e, 1).fillRoundedRect(x, y, w, h, 10);
+    g.fillStyle(r.color, 0.08).fillRoundedRect(x, y, w, h * 0.45, { tl: 10, tr: 10, bl: 0, br: 0 });
+    // art: a circuit chip
+    const ax = x + 12, ay = y + 12, aw = w - 24, ah = 52, mx = cx, my = ay + ah / 2;
+    g.fillStyle(0x050a14, 1).fillRoundedRect(ax, ay, aw, ah, 4);
+    g.lineStyle(1, r.color, 0.3);
+    for (let i = -2; i <= 2; i++) { g.lineBetween(mx + i * 7, my - 20, mx + i * 7, my + 20); g.lineBetween(mx - 26, my + i * 6, mx + 26, my + i * 6); }
+    g.fillStyle(0x0d1626, 1).fillRect(mx - 15, my - 15, 30, 30);
+    g.lineStyle(1.5, r.color, 0.9).strokeRect(mx - 15, my - 15, 30, 30);
+    g.fillStyle(r.color, 0.85).fillPoints([{ x: mx, y: my - 8 }, { x: mx + 8, y: my }, { x: mx, y: my + 8 }, { x: mx - 8, y: my }], true);
+    g.lineStyle(1, r.color, 0.5).strokeRoundedRect(ax, ay, aw, ah, 4);
+    g.lineStyle(1.5, r.color, 0.9).strokeRoundedRect(x, y, w, h, 10);
+    g.lineStyle(1, r.color, 0.25).strokeRoundedRect(x + 4, y + 4, w - 8, h - 8, 7);
+    c.add(g);
+    const name = this.txt(cx, ay + ah + 6, def.name.toUpperCase(), { fontSize: '12px', fontStyle: 'bold', color: '#ffffff', align: 'center', wordWrap: { width: w - 16 } }).setOrigin(0.5, 0);
+    const tag = this.txt(cx, name.y + name.height + 2, r.label + (def.req ? ' · ' + TOWERS[def.req].name : ''),
+      { fontSize: '9px', fontStyle: 'bold', color: hex(def.req ? TOWERS[def.req].color : r.color) }).setOrigin(0.5, 0);
+    const desc = this.txt(cx, tag.y + tag.height + 6, def.desc, { fontSize: '10px', color: '#b8d4ea', align: 'center', wordWrap: { width: w - 20 }, lineSpacing: 2 }).setOrigin(0.5, 0);
+    c.add([name, tag, desc]);
+    if (dim) c.setAlpha(0.35);
+  }
+
+  // A sealed booster pack
+  drawPack(c, cx, cy, w, h, kind) {
+    const def = PACKS[kind], x = cx - w / 2, y = cy - h / 2;
+    const g = this.add.graphics();
+    g.fillStyle(0x000000, 0.45).fillRoundedRect(x + 2, y + 4, w, h, 8);
+    g.fillStyle(0x0b1526, 1).fillRoundedRect(x, y, w, h, 8);
+    // foil stripes
+    g.lineStyle(6, def.color, 0.07);
+    for (let k = 10; k < w + h; k += 18) g.lineBetween(x + Math.max(0, k - h), y + Math.min(h, k), x + Math.min(w, k), y + Math.max(0, k - w));
+    // crimped top & bottom seals
+    g.fillStyle(def.color, 0.25).fillRect(x, y + 10, w, 6).fillRect(x, y + h - 16, w, 6);
+    g.lineStyle(1, def.color, 0.6);
+    for (let sx = x + 4; sx < x + w - 2; sx += 6) { g.lineBetween(sx, y + 10, sx + 3, y + 16); g.lineBetween(sx, y + h - 16, sx + 3, y + h - 10); }
+    // fanned card backs in the middle
+    const fan = def.show >= 5 ? [-0.35, -0.17, 0, 0.17, 0.35] : [-0.25, 0, 0.25];
+    fan.forEach(rot => {
+      const card = this.add.container(cx, cy + 4).setRotation(rot);
+      this.drawCardBack(card, 0, -6, 30, 42);
+      c.add(card);
+    });
+    g.lineStyle(2, def.color, 0.95).strokeRoundedRect(x, y, w, h, 8);
+    c.addAt(g, 0);
+    c.add(this.txt(cx, y + 24, def.name, { fontSize: '13px', fontStyle: 'bold', color: hex(def.color), align: 'center', wordWrap: { width: w - 12 } }).setOrigin(0.5, 0));
+    c.add(this.txt(cx, y + h - 46, def.desc, { fontSize: '9px', color: '#d8f6ff', align: 'center', wordWrap: { width: w - 16 } }).setOrigin(0.5, 0));
+  }
+
+  pulse(t, scale = 1.25) {
+    this.tweens.killTweensOf(t);
+    t.setScale(scale);
+    this.tweens.add({ targets: t, scale: 1, duration: 220, ease: 'Quad.easeOut' });
+  }
+
+  // ---------- bottom dock: draw pile, hand, discard pile, launch ----------
   buildDock() {
     const d = 10, y = BOT_Y;
     this.add.rectangle(0, y, W, H - y, C.bar).setOrigin(0).setDepth(d);
     this.add.rectangle(0, y, W, 1, C.edge).setOrigin(0).setDepth(d);
-    this.txt(14, y + 12, '// HAND', { fontSize: '10px', color: hex(C.accent) }).setDepth(d);
-    this.txt(14, y + 28, 'pick a card,\nthen click\nthe grid', { fontSize: '9px', color: hex(C.dim), lineSpacing: 2 }).setDepth(d);
+    const g = this.add.graphics().setDepth(d);
+    g.fillStyle(C.accent, 0.03).fillRect(0, y + 1, W, 30);
+
+    this.txt(DECK_X, y + 4, 'DECK', { fontSize: '9px', color: hex(C.accent) }).setOrigin(0.5, 0).setDepth(d);
+    this.txt(DISC_X, y + 4, 'DISCARD', { fontSize: '9px', color: hex(C.dim) }).setOrigin(0.5, 0).setDepth(d);
+    this.deckC = this.add.container(DECK_X, PILE_Y).setDepth(11);
+    this.discC = this.add.container(DISC_X, PILE_Y).setDepth(11);
+    for (const [kind, x] of [['deck', DECK_X], ['discard', DISC_X]]) {
+      const z = this.add.zone(x, PILE_Y, BACK_W + 8, BACK_H + 8).setInteractive().setDepth(12);
+      z.on('pointerover', () => this.showPileTip(kind));
+      z.on('pointerout', () => this.hidePileTip());
+    }
+    this.drawBtn = this.button(null, DECK_X - 36, y + 77, 72, 18, '', () => this.buyDraw(), { size: 10, depth: d, color: C.credit });
     this.waveBtn = this.button(null, W - 196, y + 8, 188, 84, '', () => this.startWave(), { size: 16, depth: d, color: C.ok });
   }
 
-  // ---------- cards / hand ----------
-  cardKey(type, level) { return `${type}:${level}`; }
-  cardValue(type, level) { return Math.round(cardDef(type).cost * (level === 1 ? 1 : 1.9)); }
-  cardPrice(type, level) { return Math.round(this.cardValue(type, level) * this.mods.cost); }
-  unlockedTypes() { return TYPE_ORDER.filter(t => this.unlocked[t]); }
-  randomType() { return Phaser.Utils.Array.GetRandom(this.unlockedTypes()); }
-
-  addCard(type, level) {
-    this.hand.push({ type, level });
-    this.renderHand();
+  drawCardBack(c, cx, cy, w = BACK_W, h = BACK_H, alpha = 1) {
+    const g = this.add.graphics().setAlpha(alpha), x = cx - w / 2, y = cy - h / 2;
+    g.fillStyle(0x000000, 0.45).fillRoundedRect(x + 1.5, y + 2.5, w, h, 5);
+    g.fillStyle(0x0b1a30, 1).fillRoundedRect(x, y, w, h, 5);
+    g.lineStyle(1, C.accent, 0.08);
+    // diagonal hatch: lines where (dx + dy) = k, clipped to the card
+    for (let k = 6; k < w + h; k += 6)
+      g.lineBetween(x + Math.max(0, k - h), y + Math.min(h, k), x + Math.min(w, k), y + Math.max(0, k - w));
+    g.lineStyle(1.5, C.accent, 0.7).strokeRoundedRect(x, y, w, h, 5);
+    g.lineStyle(1, C.accent, 0.25).strokeRoundedRect(x + 3, y + 3, w - 6, h - 6, 3);
+    g.fillStyle(0x0b1a30, 1).fillPoints(this.hexPoints(cx, cy, 9), true);
+    g.lineStyle(1.5, C.accent, 0.7).strokePoints(this.hexPoints(cx, cy, 9), true);
+    g.fillStyle(C.accent, 0.7).fillCircle(cx, cy, 2.5);
+    c.add(g);
   }
 
-  handGroups() {
+  // Pile visuals: a stack whose height follows the count
+  refreshPiles() {
+    this.pileCounts = [this.drawPile.length, this.discard.length];
+    for (const [c, n, faded] of [[this.deckC, this.drawPile.length, false], [this.discC, this.discard.length, true]]) {
+      c.removeAll(true);
+      if (!n) {
+        const g = this.add.graphics();
+        g.lineStyle(1, C.edge, 0.8).strokeRoundedRect(-BACK_W / 2, -BACK_H / 2, BACK_W, BACK_H, 5);
+        c.add([g, this.txt(0, 0, '0', { fontSize: '13px', fontStyle: 'bold', color: hex(C.dim) }).setOrigin(0.5)]);
+        continue;
+      }
+      const layers = Math.min(4, Math.ceil(n / 3));
+      for (let i = layers - 1; i >= 0; i--) this.drawCardBack(c, -i * 1.5, -i * 1.5, BACK_W, BACK_H, faded ? 0.55 : 1);
+      const top = -(layers - 1) * 1.5;
+      c.add(this.add.circle(top, top, 11, 0x05080f, 0.9).setStrokeStyle(1, faded ? C.dim : C.accent, 0.9));
+      c.add(this.txt(top, top, String(n), { fontSize: '12px', fontStyle: 'bold', color: faded ? hex(C.dim) : '#ffffff' }).setOrigin(0.5));
+    }
+  }
+
+  showPileTip(kind) {
+    this.hidePileTip();
+    if (this.shopOpen) return;
+    const cards = kind === 'deck' ? this.drawPile : this.discard;
+    const lines = this.groupCards(cards).map(g => `${cardName(g)}  x${g.count}`);
+    const c = this.pileTip = this.add.container(0, 0).setDepth(40).setAlpha(0);
+    const t1 = this.txt(0, 0, kind === 'deck' ? `DRAW PILE · ${cards.length}` : `DISCARD · ${cards.length}`, { fontSize: '10px', color: hex(C.accent) });
+    const t2 = this.txt(0, 0, lines.join('\n') || 'empty', { fontSize: '11px', color: '#d8f6ff', lineSpacing: 3 });
+    const t3 = this.txt(0, 0, kind === 'deck' ? 'order hidden' : 'reshuffled when deck is empty', { fontSize: '9px', color: hex(C.dim) });
+    const w = Math.max(t1.width, t2.width, t3.width) + 20, h = t2.height + 52;
+    const x = kind === 'deck' ? 8 : DISC_X + 30 - w, y = BOT_Y - h - 6;
+    c.add(this.add.rectangle(x, y, w, h, C.panel, 0.97).setOrigin(0).setStrokeStyle(1, C.edge));
+    c.add(this.add.rectangle(x, y, w, 2, C.accent).setOrigin(0));
+    t1.setPosition(x + 10, y + 8); t2.setPosition(x + 10, y + 24); t3.setPosition(x + 10, y + h - 18);
+    c.add([t1, t2, t3]);
+    this.tweens.add({ targets: c, alpha: 1, duration: 100 });
+  }
+
+  hidePileTip() { if (this.pileTip) { this.pileTip.destroy(); this.pileTip = null; } }
+
+  // ---------- cards / deck / hand ----------
+  cardKey(type, level) { return `${type}:${level}`; }
+  cardValue(type, level) { return Math.round(cardDef(type).cost * (level === 1 ? 1 : 1.9)); }
+  unlockedTypes() { return TYPE_ORDER.filter(t => this.unlocked[t]); }
+  ownedCards() { return [...this.drawPile, ...this.discard, ...this.hand]; }
+  drawCost() { return 10 + this.extraDraws * 10; }
+
+  // New cards are shuffled into the draw pile at a random spot
+  addCard(type, level) {
+    this.drawPile.splice(Phaser.Math.Between(0, this.drawPile.length), 0, { type, level });
+  }
+
+  groupCards(cards) {
     const map = {};
-    for (const c of this.hand) {
+    for (const c of cards) {
       const key = this.cardKey(c.type, c.level);
       (map[key] = map[key] || { key, type: c.type, level: c.level, count: 0 }).count++;
     }
     return Object.values(map).sort((a, b) =>
       CARD_ORDER.indexOf(a.type) - CARD_ORDER.indexOf(b.type) || a.level - b.level);
+  }
+
+  // Draws n cards (reshuffling the discard pile when needed); they fly from the deck into the hand.
+  drawCards(n) {
+    let drawn = 0;
+    for (let i = 0; i < n; i++) {
+      if (!this.drawPile.length) {
+        if (!this.discard.length) break;
+        this.drawPile = Phaser.Utils.Array.Shuffle(this.discard);
+        this.discard = [];
+        this.reshuffleFx();
+      }
+      const card = this.drawPile.pop();
+      this.hand.push(card);
+      this.incoming.set(card, drawn++);
+    }
+    this.renderHand();
+    this.refreshPiles();
+    return drawn;
+  }
+
+  reshuffleFx() {
+    for (let i = 0; i < 5; i++) {
+      const c = this.add.container(DISC_X, PILE_Y).setDepth(14);
+      this.drawCardBack(c, 0, 0);
+      this.tweens.add({ targets: c, x: DECK_X, rotation: Math.PI * 2, delay: i * 50, duration: 380, ease: 'Cubic.easeInOut',
+        onUpdate: tw => c.setY(PILE_Y - Math.sin(tw.progress * Math.PI) * 40), onComplete: () => c.destroy() });
+    }
+    this.floatText(DECK_X, BOT_Y - 6, 'RESHUFFLE', hex(C.accent), 11, 15);
+  }
+
+  buyDraw() {
+    if (this.shopOpen || this.busy || this.gameOver || this.paused) return;
+    const cost = this.drawCost();
+    if (!this.drawPile.length && !this.discard.length) { this.floatText(DECK_X, BOT_Y - 6, 'DECK EMPTY', hex(C.danger), 11); return; }
+    if (this.state.gold < cost) { this.floatText(DECK_X, BOT_Y - 6, 'NO CREDITS', hex(C.danger), 11); return; }
+    this.state.gold -= cost;
+    this.extraDraws++;
+    this.drawCards(1);
+  }
+
+  // End of a wave: the unplayed hand flies to the discard pile
+  discardHand() {
+    const flying = this.handCards;
+    this.handCards = [];
+    flying.forEach((hc, i) => {
+      hc.each(o => { if (o.input) o.disableInteractive(); });
+      this.tweens.killTweensOf(hc);
+      hc.setDepth(14);
+      this.tweens.add({ targets: hc, x: DISC_X, y: PILE_Y, scale: 0.62, rotation: Phaser.Math.FloatBetween(-0.2, 0.2),
+        delay: i * 45, duration: 360, ease: 'Cubic.easeIn', onComplete: () => { hc.destroy(); } });
+    });
+    this.discard.push(...this.hand);
+    this.hand = [];
+    this.selCard = null;
+    this.renderHand();
   }
 
   // The selected card is a specific card object in the hand (`selCard`);
@@ -501,7 +1115,7 @@ class Game extends UIScene {
   }
 
   selectCard(card) {
-    if (this.shopOpen || this.gameOver) return;
+    if (this.shopOpen || this.gameOver || this.busy) return;
     this.selCard = this.selCard === card ? null : card;
     this.closeSidebar();
     // deferred: this is usually called from a card's own click handler
@@ -514,10 +1128,11 @@ class Game extends UIScene {
     const def = cardDef(type), util = !!UTILITY[type];
     const x = cx - w / 2, y = cy - h / 2, r = big ? 10 : 7;
     const g = this.add.graphics();
-    // body + shadow
+    // body + shadow (+ a glow when selected)
+    if (selected) g.fillStyle(C.accent, 0.18).fillRoundedRect(x - 4, y - 4, w + 8, h + 8, r + 3);
     g.fillStyle(0x000000, 0.45).fillRoundedRect(x + 2, y + 4, w, h, r);
     g.fillStyle(0x0d1a2e, 1).fillRoundedRect(x, y, w, h, r);
-    g.fillStyle(def.color, 0.06).fillRoundedRect(x, y, w, h, r);
+    g.fillStyle(def.color, 0.07).fillRoundedRect(x, y, w, h * 0.5, { tl: r, tr: r, bl: 0, br: 0 });
 
     // Corner indices (rank), mirrored like a real playing card. Created first so the
     // rest of the layout can be measured around their real rendered height.
@@ -531,6 +1146,7 @@ class Game extends UIScene {
     // art window with a faint grid, starting just below the top-left rank
     const ax = x + (big ? 12 : 7), ay = rankBottom + 3, aw = w - (big ? 24 : 14), ah = big ? 58 : 32;
     g.fillStyle(0x050a14, 1).fillRoundedRect(ax, ay, aw, ah, 4);
+    g.fillStyle(def.color, 0.08).fillCircle(cx, ay + ah / 2, ah * 0.42);
     g.lineStyle(1, def.color, 0.13);
     for (let gx = ax + 7; gx < ax + aw; gx += 7) g.lineBetween(gx, ay + 1, gx, ay + ah - 1);
     for (let gy = ay + 7; gy < ay + ah; gy += 7) g.lineBetween(ax + 1, gy, ax + aw - 1, gy);
@@ -549,7 +1165,7 @@ class Game extends UIScene {
         { fontSize: '10px', fontStyle: 'bold', color: hex(util ? def.color : level > 1 ? C.ok : C.dim) }).setOrigin(0.5, 0);
       const lines = util ? [def.short] : [
         `DMG ${f(this.dmgFor(type, level))}  RNG ${Math.round(this.rangeFor(type, level))}`,
-        `${(1000 / (def.rate * this.mods.rate)).toFixed(1)}/s ${def.blurb}`,
+        `${(1000 / this.rateFor(type, level)).toFixed(1)}/s ${def.blurb}`,
       ];
       // Stats sit between the subtitle and the bottom-right rank, bottom-anchored above the rank
       const stats = this.txt(cx, rankTop - 2, lines.join('\n'), { fontSize: '9px', color: '#b8d4ea', align: 'center', lineSpacing: 2 })
@@ -566,196 +1182,392 @@ class Game extends UIScene {
   }
 
   // Hand: a fan of overlapping cards along a slight arc. Hover lifts a card, selection keeps it raised.
+  // Cards glide from where they were; freshly drawn cards fly in from the deck.
   renderHand() {
-    for (const hc of this.handCards || []) { this.tweens.killTweensOf(hc); hc.destroy(); }
+    const prev = new Map();
+    for (const hc of this.handCards) {
+      prev.set(hc.card, { x: hc.x, y: hc.y, r: hc.rotation, s: hc.scale, a: hc.alpha });
+      this.tweens.killTweensOf(hc); hc.destroy();
+    }
     if (this.handEmpty) { this.handEmpty.destroy(); this.handEmpty = null; }
     this.handCards = [];
     const cards = this.handList = this.sortedHand();
     if (this.selCard && !cards.includes(this.selCard)) this.selCard = null;
 
-    const x0 = 100, x1 = W - 212, mid = (x0 + x1) / 2, cw = 62, ch = 88;
+    const x0 = HAND_X0, x1 = HAND_X1, mid = (x0 + x1) / 2, cw = 62, ch = 88;
     if (!cards.length) {
-      this.handEmpty = this.txt(mid, BOT_Y + 50, 'NO CARDS IN HAND  ·  BUY MORE IN THE SHOP', { fontSize: '11px', color: hex(C.dim) })
-        .setOrigin(0.5).setDepth(11);
+      this.handEmpty = this.txt(mid, BOT_Y + 50, this.waveActive ? 'HAND EMPTY  ·  [D] DRAW A CARD' : 'HAND EMPTY',
+        { fontSize: '11px', color: hex(C.dim) }).setOrigin(0.5).setDepth(11).setAlpha(0);
+      this.tweens.add({ targets: this.handEmpty, alpha: 1, delay: 250, duration: 300 });
       return;
     }
     const n = cards.length;
     const step = n > 1 ? Math.min(72, (x1 - x0 - cw) / (n - 1)) : 0;
-    cards.forEach((g, i) => {
+    cards.forEach((card, i) => {
       const off = i - (n - 1) / 2;
-      const sel = this.selCard === g;
+      const sel = this.selCard === card;
       const baseX = mid + off * step;
       const baseY = BOT_Y + 52 + off * off * 0.8;
       const baseRot = Phaser.Math.Clamp(off * 0.045, -0.25, 0.25);
       const baseDepth = 11 + i * 0.01;
-      const hc = this.add.container(baseX, sel ? baseY - 40 : baseY).setRotation(sel ? 0 : baseRot).setDepth(sel ? 13 : baseDepth);
-      if (sel) hc.setScale(1.12);
+      const tx = baseX, ty = sel ? baseY - 40 : baseY, tr = sel ? 0 : baseRot, ts = sel ? 1.12 : 1;
+      const hc = this.add.container(tx, ty).setRotation(tr).setScale(ts).setDepth(sel ? 13 : baseDepth);
+      hc.card = card;
 
-      this.drawCard(hc, 0, 0, cw, ch, g.type, g.level, { selected: sel, hotkey: i < 9 ? String(i + 1) : null });
+      this.drawCard(hc, 0, 0, cw, ch, card.type, card.level, { selected: sel, hotkey: i < 9 ? String(i + 1) : null });
 
       const zone = this.add.zone(0, 0, cw, ch).setInteractive({ useHandCursor: true });
       hc.add(zone);
-      zone.on('pointerdown', () => this.selectCard(g));
+      zone.on('pointerdown', () => this.selectCard(card));
       zone.on('pointerover', () => {
         if (sel) return;
         hc.setDepth(12.5);
         this.tweens.killTweensOf(hc);
-        this.tweens.add({ targets: hc, y: baseY - 16, rotation: 0, scale: 1.08, duration: 120, ease: 'Quad.easeOut' });
+        this.tweens.add({ targets: hc, x: baseX, y: baseY - 16, rotation: 0, scale: 1.08, alpha: 1, duration: 120, ease: 'Quad.easeOut' });
       });
       zone.on('pointerout', () => {
         if (sel) return;
         hc.setDepth(baseDepth);
         this.tweens.killTweensOf(hc);
-        this.tweens.add({ targets: hc, y: baseY, rotation: baseRot, scale: 1, duration: 140, ease: 'Quad.easeOut' });
+        this.tweens.add({ targets: hc, x: baseX, y: baseY, rotation: baseRot, scale: 1, alpha: 1, duration: 140, ease: 'Quad.easeOut' });
       });
+
+      const p = prev.get(card), order = this.incoming.get(card);
+      if (order !== undefined) {
+        // drawn: fly in from the deck pile
+        hc.setPosition(DECK_X, PILE_Y).setScale(0.62).setRotation(-0.3).setAlpha(0);
+        this.tweens.add({ targets: hc, x: tx, y: ty, scale: ts, rotation: tr, alpha: 1, delay: order * 90, duration: 420, ease: 'Back.easeOut' });
+      } else if (p) {
+        if (p.x !== tx || p.y !== ty || p.r !== tr || p.s !== ts || p.a !== 1) {
+          hc.setPosition(p.x, p.y).setRotation(p.r).setScale(p.s).setAlpha(p.a);
+          this.tweens.add({ targets: hc, x: tx, y: ty, rotation: tr, scale: ts, alpha: 1, duration: 200, ease: 'Quad.easeOut' });
+        }
+      } else {
+        // returned to hand (recall / reroute): pop in
+        hc.setScale(0.5).setAlpha(0);
+        this.tweens.add({ targets: hc, scale: ts, alpha: 1, duration: 280, ease: 'Back.easeOut' });
+      }
       this.handCards.push(hc);
     });
+    this.incoming.clear();
   }
 
-  // ---------- shop ----------
+  // ---------- shop: augments for sale + booster packs ----------
+  packPrice(kind) { return PACKS[kind].price + (this.state.wave + 1) * 2; }
+
+  genAugOffers() {
+    this.shop.augs = this.rollAugs(2).map(id => ({ id, price: this.augPrice(id), sold: false }));
+  }
+
+  // Two augments for sale and three packs; one pack always holds turrets, one always holds augments
   genOffers() {
-    const n = this.state.wave + 1;
-    const mk2 = Math.min(0.5, 0.08 + n * 0.03);
-    this.shop.turrets = [...Array(4)].map(() => {
-      const type = this.randomType(), level = Math.random() < mk2 ? 2 : 1;
-      return { type, level, price: this.cardPrice(type, level), sold: false };
-    });
-    const util = Phaser.Utils.Array.GetRandom(Object.keys(UTILITY));
-    this.shop.turrets.push({ type: util, level: 1, price: this.cardPrice(util, 1), sold: false });
-    const pool = PERKS.filter(p => !p.req || this.unlocked[p.req]);
-    this.shop.augments = Phaser.Utils.Array.Shuffle([...pool]).slice(0, 3)
-      .map(perk => ({ perk, price: 70 + n * 6, sold: false }));
+    this.genAugOffers();
+    const turretPack = Math.random() < 0.65 ? 'armory' : 'jumbo';
+    const third = weighted({ armory: 35, jumbo: 25, augment: 40 });
+    this.shop.packs = [turretPack, 'augment', third].map(kind => ({ kind, price: this.packPrice(kind), sold: false }));
   }
 
   openShop(fresh) {
-    if (this.gameOver || this.waveActive) return;
+    if (this.gameOver || this.waveActive || this.busy) return;
     if (fresh) { this.shop = { rerolls: 0 }; this.genOffers(); }
     this.shopOpen = true;
     this.selected = null;
     this.closeSidebar();
+    this.hidePileTip();
+    this.hideAugTip();
     this.renderHand();
-    this.renderShop();
+    this.renderShop('open');
   }
 
   closeShop() {
     if (!this.shopOpen) return;
+    if (this.packC) this.closePack();
     this.shopOpen = false;
+    this.hideAugTip();
     const c = this.shopC; this.shopC = null;
-    this.time.delayedCall(0, () => c && c.destroy());
+    if (c) {
+      c.each(o => { if (o.input) o.disableInteractive(); });
+      this.tweens.add({ targets: c, alpha: 0, duration: 160, onComplete: () => c.destroy() });
+    }
+    // The build phase's hand is drawn once, after the first visit to the shop
+    if (!this.drawnThisRound && !this.gameOver) {
+      this.drawnThisRound = true;
+      this.time.delayedCall(140, () => this.drawCards(HAND_SIZE + this.mods.draw));
+    }
   }
 
   // Rebuild after a purchase (deferred so we don't destroy the button mid-click).
-  refreshShop() { this.time.delayedCall(0, () => { if (this.shopOpen) this.renderShop(); }); }
+  refreshShop(anim = null) { this.time.delayedCall(0, () => { if (this.shopOpen) this.renderShop(anim); }); }
 
   rerollCost() { return 10 + this.shop.rerolls * 5; }
 
+  // Rerolls the augments for sale (packs stay)
   reroll() {
     const cost = this.rerollCost();
     if (this.state.gold < cost) return;
     this.state.gold -= cost;
     this.shop.rerolls++;
-    this.genOffers();
+    this.genAugOffers();
+    this.refreshShop('reroll');
+  }
+
+  // A shrinking copy of a card flies somewhere (slot bar, deck)
+  flyGhost(x, y, tx, ty, draw, color) {
+    const ghost = this.add.container(x, y).setDepth(26);
+    draw(ghost);
+    this.tweens.add({ targets: ghost, x: tx, y: ty, scale: 0.15, alpha: 0.3, rotation: -0.3, duration: 450, ease: 'Cubic.easeIn',
+      onComplete: () => { ghost.destroy(); this.burst(tx, ty, color, 12, 27); } });
+  }
+
+  buyAug(o, cc) {
+    if (o.sold || this.state.gold < o.price) return;
+    if (this.augsFull()) { this.floatText(cc.x, cc.y, 'SLOTS FULL: SELL ONE', hex(C.danger), 12, 30); return; }
+    this.state.gold -= o.price; o.sold = true;
+    const slot = this.shopSlotPos[this.augs.length];
+    this.addAug(o.id, o.price);
+    this.flyGhost(cc.x, cc.y, slot[0], slot[1], g => this.drawAugCard(g, 0, 0, 136, 180, o.id), RARITY[AUGMENTS[o.id].rarity].color);
     this.refreshShop();
   }
 
-  buyTurret(o) {
+  buyPack(o, cc) {
     if (o.sold || this.state.gold < o.price) return;
     this.state.gold -= o.price; o.sold = true;
-    this.addCard(o.type, o.level);
+    this.burst(cc.x, cc.y, PACKS[o.kind].color, 24, 23);
+    this.refreshShop();
+    this.openPack(o.kind);
+  }
+
+  // ---------- booster packs ----------
+  // One random card for a pack: mostly turrets (any type: picking a locked one unlocks it), sometimes utility.
+  // Higher marks get likelier in later waves.
+  packCard(forceUtil = false) {
+    if (forceUtil || Math.random() < 0.12) return { kind: 'card', type: Phaser.Utils.Array.GetRandom(Object.keys(UTILITY)), level: 1 };
+    const n = this.state.wave + 1, r = Math.random();
+    const mk3 = Math.min(0.12, Math.max(0, (n - 6) * 0.02)), mk2 = Math.min(0.45, 0.06 + n * 0.03);
+    return { kind: 'card', type: weighted(TYPE_WEIGHT), level: r < mk3 ? 3 : r < mk3 + mk2 ? 2 : 1 };
+  }
+
+  openPack(kind) {
+    const def = PACKS[kind];
+    const items = kind === 'augment'
+      ? this.rollAugs(def.show).map(id => ({ kind: 'aug', id }))
+      : [...Array(def.show)].map((_, i) => this.packCard(kind === 'jumbo' && i === 0));
+    this.pack = { kind, def, items: Phaser.Utils.Array.Shuffle(items), picks: Math.min(def.pick, items.length) };
+    this.renderPack('open');
+  }
+
+  closePack() {
+    const c = this.packC;
+    this.packC = null; this.pack = null;
+    this.hideAugTip();
+    if (c) {
+      c.each(o => { if (o.input) o.disableInteractive(); });
+      this.tweens.add({ targets: c, alpha: 0, duration: 180, onComplete: () => c.destroy() });
+    }
     this.refreshShop();
   }
 
-  buyAugment(o) {
-    if (o.sold || this.state.gold < o.price) return;
-    this.state.gold -= o.price; o.sold = true;
-    o.perk.apply(this.mods, this.state, this);
-    this.perks.push(o.perk.name);
-    this.refreshShop();
+  pickPackItem(it, face) {
+    const p = this.pack;
+    if (!p || it.taken || p.picks <= 0) return;
+    if (it.kind === 'aug') {
+      if (this.augsFull()) { this.floatText(face.x, face.y - 100, 'SLOTS FULL: SELL ONE BELOW', hex(C.danger), 12, 30); return; }
+      const slot = this.packSlotPos[this.augs.length];
+      this.addAug(it.id, this.augPrice(it.id));
+      this.flyGhost(face.x, face.y, slot[0], slot[1], g => this.drawAugCard(g, 0, 0, 136, 180, it.id), RARITY[AUGMENTS[it.id].rarity].color);
+    } else {
+      if (TOWERS[it.type] && !this.unlocked[it.type]) {
+        this.unlocked[it.type] = true;
+        this.floatText(face.x, face.y - 110, `${TOWERS[it.type].name} UNLOCKED`, hex(TOWERS[it.type].color), 15, 30);
+      }
+      this.addCard(it.type, it.level);
+      this.flyGhost(face.x, face.y, W / 2, H + 30, g => this.drawCard(g, 0, 0, 136, 180, it.type, it.level, { big: true }), cardDef(it.type).color);
+      this.floatText(face.x, face.y + 70, 'ADDED TO DECK', hex(C.ok), 12, 30);
+    }
+    it.taken = true;
+    p.picks--;
+    this.time.delayedCall(0, () => { if (this.pack === p) this.renderPack(); });
+    if (p.picks <= 0) this.time.delayedCall(800, () => { if (this.pack === p) this.closePack(); });
   }
 
-  unlockType(type) {
-    const cost = TOWERS[type].unlock;
-    if (this.unlocked[type] || this.state.gold < cost) return;
-    this.state.gold -= cost;
-    this.unlocked[type] = true;
-    this.addCard(type, 1);
-    this.refreshShop();
+  // Pack opening: cards drop in face down, flip one by one, pick the ones you want
+  renderPack(anim = null) {
+    if (this.packC) { this.packC.each(o => this.tweens.killTweensOf(o)); this.packC.destroy(); }
+    const p = this.pack, def = p.def, augPack = p.kind === 'augment';
+    const c = this.packC = this.add.container(0, 0).setDepth(24);
+    c.add(this.add.rectangle(0, 0, W, H, 0x02040a, 0.985).setOrigin(0).setInteractive());
+    const cy = BAR1 + 250;
+    const rays = this.add.graphics({ x: W / 2, y: cy });
+    rays.fillStyle(def.color, 0.045);
+    for (let i = 0; i < 14; i++) {
+      const a = i / 14 * Math.PI * 2;
+      rays.fillTriangle(0, 0, Math.cos(a) * 700, Math.sin(a) * 700, Math.cos(a + 0.13) * 700, Math.sin(a + 0.13) * 700);
+    }
+    c.add(rays);
+    this.tweens.add({ targets: rays, rotation: Math.PI * 2, duration: 40000, repeat: -1 });
+
+    c.add(this.txt(W / 2, BAR1 + 36, def.name, { fontSize: '24px', fontStyle: 'bold', color: hex(def.color), stroke: '#000', strokeThickness: 4 }).setOrigin(0.5));
+    c.add(this.txt(W / 2, BAR1 + 66, p.picks > 0 ? `CHOOSE ${p.picks}${p.picks < def.pick ? ' MORE' : ''}` : 'ALL PICKS TAKEN',
+      { fontSize: '12px', color: '#d8f6ff' }).setOrigin(0.5));
+
+    const n = p.items.length, cw = 136, ch = 180, gap = 16, x0 = W / 2 - (n * (cw + gap) - gap) / 2;
+    p.items.forEach((it, i) => {
+      const cx = x0 + i * (cw + gap) + cw / 2, isAug = it.kind === 'aug';
+      const blocked = isAug && this.augsFull();
+      const face = this.add.container(cx, cy);
+      if (isAug) this.drawAugCard(face, 0, 0, cw, ch, it.id);
+      else this.drawCard(face, 0, 0, cw, ch, it.type, it.level, { big: true });
+      c.add(face);
+      const isNewType = !isAug && TOWERS[it.type] && !this.unlocked[it.type];
+      if (isNewType && !it.taken) {
+        const tag = this.txt(cx, cy - ch / 2 - 10, 'NEW TYPE', { fontSize: '10px', fontStyle: 'bold', color: '#05080f', backgroundColor: hex(C.credit), padding: { x: 5, y: 2 } }).setOrigin(0.5);
+        c.add(tag);
+        this.tweens.add({ targets: tag, y: tag.y - 3, duration: 500, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
+      }
+      if (it.taken) {
+        face.setAlpha(0.25);
+        c.add(this.txt(cx, cy, 'TAKEN', { fontSize: '20px', fontStyle: 'bold', color: hex(C.ok), stroke: '#000', strokeThickness: 4 }).setOrigin(0.5).setRotation(-0.2));
+      } else if (p.picks > 0) {
+        const zone = this.add.zone(0, 0, cw, ch).setInteractive({ useHandCursor: !blocked });
+        face.add(zone);
+        zone.on('pointerover', () => { this.tweens.killTweensOf(face); this.tweens.add({ targets: face, y: cy - 10, scaleX: 1.05, scaleY: 1.05, duration: 120, ease: 'Quad.easeOut' }); });
+        zone.on('pointerout', () => { this.tweens.killTweensOf(face); this.tweens.add({ targets: face, y: cy, scaleX: 1, scaleY: 1, duration: 120, ease: 'Quad.easeOut' }); });
+        zone.on('pointerdown', () => this.pickPackItem(it, face));
+        this.button(c, cx - cw / 2, cy + ch / 2 + 10, cw, 24, blocked ? 'SLOTS FULL' : isAug ? 'EQUIP' : 'TAKE', () => this.pickPackItem(it, face),
+          { size: 12, color: blocked ? C.danger : C.ok }).setEnabled(!blocked);
+      } else face.setAlpha(0.4);
+
+      if (anim === 'open') {
+        // drop in face down, then flip
+        const back = this.add.container(cx, cy - 260);
+        this.drawCardBack(back, 0, 0, cw, ch);
+        c.add(back);
+        face.scaleX = 0;
+        const color = isAug ? RARITY[AUGMENTS[it.id].rarity].color : cardDef(it.type).color;
+        const rare = isAug ? AUGMENTS[it.id].rarity === 'rare' : it.level > 1 || isNewType;
+        this.tweens.add({ targets: back, y: cy, duration: 320, delay: i * 70, ease: 'Back.easeOut' });
+        this.tweens.add({ targets: back, scaleX: 0, duration: 120, delay: 450 + i * 160, ease: 'Quad.easeIn',
+          onComplete: () => {
+            back.destroy();
+            this.tweens.add({ targets: face, scaleX: 1, duration: 170, ease: 'Back.easeOut' });
+            this.burst(cx, cy, color, rare ? 30 : 10, 25);
+            if (rare) this.ring(cx, cy, 60, color, 0.9, 500, 25);
+          } });
+      }
+    });
+
+    // Augment packs show your slots so you can sell one to make room
+    if (augPack) {
+      const y = cy + ch / 2 + 50, w = Math.min(744, W - 40);
+      c.add(this.txt(W / 2 - w / 2, y - 16, `YOUR AUGMENTS  ${this.augs.length}/${MAX_AUGS}${this.augsFull() ? '  ·  FULL: SELL ONE TO MAKE ROOM' : ''}`,
+        { fontSize: '11px', color: hex(this.augsFull() ? C.credit : C.accent) }));
+      this.packSlotPos = this.renderSlotBar(c, W / 2 - w / 2, y, w, 104);
+    }
+    this.button(c, W / 2 - 90, H - 52, 180, 36, p.picks > 0 ? 'SKIP  [ESC]' : 'DONE', () => this.closePack(), { size: 13, color: p.picks > 0 ? C.dim : C.ok });
+    if (anim === 'open') { c.setAlpha(0); this.tweens.add({ targets: c, alpha: 1, duration: 180 }); }
   }
 
-  renderShop() {
-    if (this.shopC) { this.shopC.list.forEach(o => this.tweens.killTweensOf(o)); this.shopC.destroy(); }
+  // Your held augments as five boxes with SELL buttons (shop and augment packs). Returns slot centres.
+  renderSlotBar(c, x, y, w, h) {
+    const gap = 10, sw = (w - gap * (MAX_AUGS - 1)) / MAX_AUGS, pos = [];
+    for (let i = 0; i < MAX_AUGS; i++) {
+      const sx = x + i * (sw + gap), a = this.augs[i];
+      pos.push([sx + sw / 2, y + h / 2]);
+      if (!a) {
+        const g = this.add.graphics();
+        g.lineStyle(1, C.edge, 0.8);
+        for (let d = 0; d < sw; d += 8) { g.lineBetween(sx + d, y, sx + Math.min(sw, d + 4), y); g.lineBetween(sx + d, y + h, sx + Math.min(sw, d + 4), y + h); }
+        for (let d = 0; d < h; d += 8) { g.lineBetween(sx, y + d, sx, y + Math.min(h, d + 4)); g.lineBetween(sx + sw, y + d, sx + sw, y + Math.min(h, d + 4)); }
+        c.add([g, this.txt(sx + sw / 2, y + h / 2, `SLOT ${i + 1}\nEMPTY`, { fontSize: '10px', color: hex(0x2c4a66), align: 'center' }).setOrigin(0.5)]);
+        continue;
+      }
+      const r = RARITY[a.def.rarity];
+      c.add(this.add.rectangle(sx, y, sw, h, C.card).setOrigin(0).setStrokeStyle(1, r.color, 0.8));
+      c.add(this.add.rectangle(sx, y, sw, 3, r.color).setOrigin(0));
+      const name = this.txt(sx + 8, y + 9, a.def.name.toUpperCase(), { fontSize: '11px', fontStyle: 'bold', color: '#ffffff' });
+      if (name.width > sw - 16) name.setScale((sw - 16) / name.width, 1);
+      c.add(name);
+      c.add(this.txt(sx + 8, y + 25, r.label, { fontSize: '8px', fontStyle: 'bold', color: hex(r.color) }));
+      if (a.def.value) c.add(this.txt(sx + sw - 8, y + 24, a.def.value(this, a), { fontSize: '9px', fontStyle: 'bold', color: hex(C.ok) }).setOrigin(1, 0));
+      c.add(this.txt(sx + 8, y + 38, a.def.desc, { fontSize: '9px', color: '#b8d4ea', wordWrap: { width: sw - 16 }, lineSpacing: 1 }));
+      this.button(c, sx + 8, y + h - 24, sw - 16, 18, `SELL  +$${Math.floor(a.price / 2)}`, () => this.sellAug(a), { size: 10, color: C.danger });
+    }
+    return pos;
+  }
+
+  renderShop(anim = null) {
+    if (this.shopC) { this.shopC.each(o => this.tweens.killTweensOf(o)); this.shopC.destroy(); }
     const c = this.shopC = this.add.container(0, 0).setDepth(20);
-    const gold = this.state.gold, sh = this.shop;
-    const bg = this.add.rectangle(0, TOP, W, H - TOP, C.bg, 0.97).setOrigin(0).setInteractive();
-    c.add(bg);
+    const gold = this.state.gold, sh = this.shop, y0 = BAR1;
+    const ox = Math.round((W - DESIGN_W) / 2);   // shop is laid out at DESIGN_W; centered on wider screens
+    const bg = this.add.rectangle(0, y0, W, H - y0, C.bg, 0.97).setOrigin(0).setInteractive();
+    const bgG = this.add.graphics();
+    bgG.lineStyle(1, 0x0e2236, 0.5);
+    for (let x = 0; x <= W; x += TILE) bgG.lineBetween(x, y0, x, H);
+    for (let y = y0; y <= H; y += TILE) bgG.lineBetween(0, y, W, y);
+    c.add([bg, bgG]);
 
-    c.add(this.txt(28, TOP + 14, '// SUPPLY DEPOT', { fontSize: '18px', fontStyle: 'bold', color: '#ffffff' }));
-    c.add(this.txt(28, TOP + 40, `PREP FOR WAVE ${this.state.wave + 1}  ·  CARDS YOU BUY GO TO YOUR HAND`, { fontSize: '11px', color: hex(C.dim) }));
+    c.add(this.txt(ox + 28, y0 + 14, '// SUPPLY DEPOT', { fontSize: '18px', fontStyle: 'bold', color: '#ffffff' }));
+    c.add(this.txt(ox + 28, y0 + 40, `PREP FOR WAVE ${this.state.wave + 1}  ·  OPEN PACKS FOR TURRETS  ·  HOLD UP TO ${MAX_AUGS} AUGMENTS`, { fontSize: '11px', color: hex(C.dim) }));
     const rc = this.rerollCost();
-    this.button(c, DESIGN_W - 178, TOP + 16, 150, 30, `REROLL  $${rc}`, () => this.reroll(), { size: 12, color: C.credit })
+    this.button(c, ox + DESIGN_W - 208, y0 + 16, 180, 30, `REROLL AUGMENTS  $${rc}`, () => this.reroll(), { size: 11, color: C.credit })
       .setEnabled(gold >= rc);
 
-    const label = (y, s) => c.add(this.txt(28, y, s, { fontSize: '11px', color: hex(C.accent) }));
-    const f = v => v < 10 ? v.toFixed(1) : String(Math.round(v));
+    const label = (x, y, s, color = C.accent) => c.add(this.txt(ox + x, y, s, { fontSize: '11px', color: hex(color) }));
+    const full = this.augsFull();
 
-    // Cards (playing-card style); hover lifts, click or BUY purchases
-    label(TOP + 64, 'CARDS');
-    const cw = 136, ch = 180, gap = 14, rowX = (DESIGN_W - (sh.turrets.length * (cw + gap) - gap)) / 2;
-    sh.turrets.forEach((o, i) => {
-      const cx = rowX + i * (cw + gap) + cw / 2, cy = TOP + 80 + ch / 2;
-      const cc = this.add.container(0, 0).setAlpha(o.sold ? 0.35 : 1);
+    // Held augments
+    label(28, y0 + 66, `YOUR AUGMENTS  ${this.augs.length}/${MAX_AUGS}${full ? '  ·  FULL: SELL ONE TO BUY ANOTHER' : ''}`, full ? C.credit : C.accent);
+    this.shopSlotPos = this.renderSlotBar(c, ox + 28, y0 + 82, DESIGN_W - 56, 104);
+
+    // For sale: augments, then packs
+    const cw = 136, ch = 180, cy = y0 + 218 + ch / 2;
+    const items = [...sh.augs.map(o => ({ o, aug: true })), ...sh.packs.map(o => ({ o, aug: false }))];
+    const xAt = i => ox + 28 + i * (cw + 14) + (i >= sh.augs.length ? 8 : 0) + cw / 2;
+    label(28, y0 + 200, 'AUGMENTS FOR SALE');
+    label(xAt(sh.augs.length) - cw / 2 - ox, y0 + 200, 'BOOSTER PACKS', C.credit);
+    items.forEach(({ o, aug }, i) => {
+      const cx = xAt(i);
+      const cc = this.add.container(cx, cy).setAlpha(o.sold ? 0.3 : 1);
       c.add(cc);
-      this.drawCard(cc, cx, cy, cw, ch, o.type, o.level, { big: true });
+      if (aug) this.drawAugCard(cc, 0, 0, cw, ch, o.id);
+      else this.drawPack(cc, 0, 0, cw, ch, o.kind);
+      const buy = () => aug ? this.buyAug(o, cc) : this.buyPack(o, cc);
+      const can = !o.sold && gold >= o.price && !(aug && full);
       if (!o.sold) {
-        const zone = this.add.zone(cx, cy, cw, ch).setInteractive({ useHandCursor: true });
+        const zone = this.add.zone(0, 0, cw, ch).setInteractive({ useHandCursor: true });
         cc.add(zone);
-        zone.on('pointerover', () => this.tweens.add({ targets: cc, y: -6, duration: 100 }));
-        zone.on('pointerout', () => this.tweens.add({ targets: cc, y: 0, duration: 100 }));
-        zone.on('pointerdown', () => this.buyTurret(o));
+        zone.on('pointerover', () => {
+          this.tweens.killTweensOf(cc);
+          this.tweens.add({ targets: cc, y: cy - 8, scaleX: 1.04, scaleY: 1.04, rotation: aug ? 0 : 0.03, duration: 120, ease: 'Quad.easeOut' });
+        });
+        zone.on('pointerout', () => {
+          this.tweens.killTweensOf(cc);
+          this.tweens.add({ targets: cc, y: cy, scaleX: 1, scaleY: 1, rotation: 0, duration: 120, ease: 'Quad.easeOut' });
+        });
+        zone.on('pointerdown', buy);
       }
-      this.button(c, cx - cw / 2, TOP + 266, cw, 24, o.sold ? 'IN HAND' : `BUY  $${o.price}`, () => this.buyTurret(o), { size: 12, color: C.credit })
-        .setEnabled(!o.sold && gold >= o.price);
+      if (anim === 'open') {
+        cc.setY(cy + 30).setAlpha(0);
+        this.tweens.add({ targets: cc, y: cy, alpha: o.sold ? 0.3 : 1, delay: 60 + i * 55, duration: 320, ease: 'Cubic.easeOut' });
+      }
+      if (anim === 'reroll' && aug) {
+        cc.scaleX = 0;
+        this.tweens.add({ targets: cc, scaleX: 1, delay: i * 70, duration: 220, ease: 'Back.easeOut' });
+      }
+      const lbl = o.sold ? (aug ? 'INSTALLED' : 'OPENED') : aug && full ? 'SLOTS FULL' : `${aug ? 'BUY' : 'OPEN'}  $${o.price}`;
+      this.button(c, cx - cw / 2, cy + ch / 2 + 6, cw, 24, lbl, buy, { size: 12, color: aug && full && !o.sold ? C.danger : C.credit }).setEnabled(can);
     });
 
-    // Augments
-    label(TOP + 302, 'AUGMENTS');
-    sh.augments.forEach((o, i) => {
-      const x = 28 + i * 250, y = TOP + 318, w = 240;
-      // Measure the description first so the BUY button always sits below it
-      const desc = this.txt(x + 14, y + 28, o.perk.desc, { fontSize: '10px', color: '#b8d4ea', wordWrap: { width: w - 28 }, lineSpacing: 2 });
-      const by = Math.max(y + 62, desc.y + desc.height + 6);
-      c.add(this.add.rectangle(x, y, w, by + 22 + 8 - y, C.card).setOrigin(0).setStrokeStyle(1, C.edge).setAlpha(o.sold ? 0.5 : 1));
-      c.add(this.add.rectangle(x, y, w, 3, C.accent).setOrigin(0));
-      c.add(this.txt(x + 14, y + 10, o.perk.name.toUpperCase(), { fontSize: '13px', fontStyle: 'bold', color: '#ffffff' }));
-      c.add(desc);
-      this.button(c, x + 14, by, w - 28, 22, o.sold ? 'INSTALLED' : `BUY  $${o.price}`, () => this.buyAugment(o), { size: 12, color: C.credit })
-        .setEnabled(!o.sold && gold >= o.price);
-    });
+    // Footer: whole deck (draw + discard + hand)
+    const owned = this.ownedCards();
+    const summary = this.groupCards(owned).map(g => `${cardName(g)} x${g.count}`).join('   ');
+    c.add(this.txt(ox + 28, y0 + 452, `YOUR DECK  ·  ${owned.length} CARDS  ·  ${this.towers.length}/${this.towerCap()} TURRETS ON FIELD`, { fontSize: '11px', color: hex(C.accent) }));
+    c.add(this.txt(ox + 28, y0 + 468, summary || 'empty', { fontSize: '12px', color: '#d8f6ff', wordWrap: { width: 480 }, lineSpacing: 4 }));
+    this.button(c, ox + DESIGN_W - 248, y0 + 450, 220, 44, this.drawnThisRound ? 'BACK  >>' : `DRAW ${HAND_SIZE + this.mods.draw} & DEPLOY  >>`,
+      () => this.closeShop(), { size: 15, color: C.ok });
 
-    // Unlocks
-    label(TOP + 420, 'UNLOCK TURRET TYPES  ·  INCLUDES 1 FREE CARD');
-    const locked = TYPE_ORDER.filter(t => !this.unlocked[t]);
-    if (!locked.length) c.add(this.txt(28, TOP + 442, 'ALL TURRET TYPES UNLOCKED', { fontSize: '12px', color: hex(C.dim) }));
-    locked.forEach((type, i) => {
-      const x = 28 + i * 188, y = TOP + 436, w = 180, def = TOWERS[type];
-      c.add(this.add.rectangle(x, y, w, 64, C.card).setOrigin(0).setStrokeStyle(1, C.edge));
-      c.add(this.add.rectangle(x, y, w, 3, def.color).setOrigin(0));
-      this.icon(c, x + 20, y + 20, def.color, 10);
-      c.add(this.txt(x + 38, y + 9, def.name, { fontSize: '13px', fontStyle: 'bold', color: '#ffffff' }));
-      c.add(this.txt(x + 38, y + 25, def.blurb, { fontSize: '10px', color: hex(C.dim) }));
-      this.button(c, x + 10, y + 38, w - 20, 20, `UNLOCK  $${def.unlock}`, () => this.unlockType(type), { size: 11, color: C.credit })
-        .setEnabled(gold >= def.unlock);
-    });
-
-    // Footer
-    const summary = this.handGroups().map(g => `${cardDef(g.type).name}${g.level > 1 ? ' MK' + ROMAN[g.level - 1] : ''} x${g.count}`).join('   ');
-    c.add(this.txt(28, TOP + 508, 'YOUR HAND', { fontSize: '11px', color: hex(C.accent) }));
-    c.add(this.txt(28, TOP + 524, summary || 'empty', { fontSize: '12px', color: '#d8f6ff', wordWrap: { width: 480 }, lineSpacing: 4 }));
-    this.button(c, DESIGN_W - 248, TOP + 506, 220, 44, 'DEPLOY  >>', () => this.closeShop(), { size: 16, color: C.ok });
-
-    // Shop is laid out at DESIGN_W; center it on wider screens
-    const ox = Math.round((W - DESIGN_W) / 2);
-    c.list.forEach(o => { if (o !== bg) o.x += ox; });
+    if (anim === 'open') { c.setAlpha(0); this.tweens.add({ targets: c, alpha: 1, duration: 200 }); }
   }
 
   // ---------- sidebar (tower details) ----------
@@ -792,6 +1604,7 @@ class Game extends UIScene {
       const t = this.selTower;
       if (t) { this.closeSidebar(); this.sellTower(t); }
     }, { size: 12, color: C.danger });
+    c.add(this.txt(SW / 2, 428, 'selling destroys the card', { fontSize: '9px', color: hex(C.dim) }).setOrigin(0.5, 0));
     c.add(this.txt(SW / 2, MAP_H - 22, '[ESC] close  [U] upgrade', { fontSize: '10px', color: hex(C.dim) }).setOrigin(0.5));
   }
 
@@ -801,7 +1614,7 @@ class Game extends UIScene {
     if (!this.sbOpen) {
       this.sbOpen = true;
       this.tweens.killTweensOf(this.sidebar);
-      this.tweens.add({ targets: this.sidebar, x: W - SW, duration: 180, ease: 'Cubic.easeOut' });
+      this.tweens.add({ targets: this.sidebar, x: W - SW, duration: 200, ease: 'Cubic.easeOut' });
     }
     this.updateSidebar();
   }
@@ -811,7 +1624,7 @@ class Game extends UIScene {
     if (this.sbOpen) {
       this.sbOpen = false;
       this.tweens.killTweensOf(this.sidebar);
-      this.tweens.add({ targets: this.sidebar, x: W, duration: 150, ease: 'Cubic.easeIn' });
+      this.tweens.add({ targets: this.sidebar, x: W, duration: 160, ease: 'Cubic.easeIn' });
     }
   }
 
@@ -830,11 +1643,14 @@ class Game extends UIScene {
     const next = t.level < 3;
     sb.title.setText(d.full).setColor(hex(d.color));
     sb.mk.setText(`MK ${ROMAN[t.level - 1]}${next ? '' : ' MAX'}${this.isHigh(t.tx, t.ty) ? '  ▲ ELEVATED' : ''}`)
-      .setColor(hex(this.isHigh(t.tx, t.ty) ? 0x9dff5a : C.dim));
+      .setColor(hex(this.isHigh(t.tx, t.ty) ? C.high : C.dim));
     const [dmg, rng, rate, spec, kills, dealt] = sb.rows;
-    dmg.setText(f(this.dmgOf(t)) + (next ? ` → ${f(this.dmgOf(t, t.level + 1))}` : ''));
+    // damage reads green while augment synergies are boosting this turret
+    dmg.setText(f(this.dmgOf(t)) + (next ? ` → ${f(this.dmgOf(t, t.level + 1))}` : ''))
+      .setColor(this.towerBonus(t, 'tdmg') > 0 ? hex(C.ok) : '#ffffff');
     rng.setText(Math.round(this.rangeOf(t)) + (next ? ` → ${Math.round(this.rangeOf(t, t.level + 1))}` : ''));
-    rate.setText((1000 / (d.rate * m.rate)).toFixed(1) + '/s');
+    const rps = lvl => (1000 / this.rateFor(t.type, lvl)).toFixed(1);
+    rate.setText(rps(t.level) + (next ? ` → ${rps(t.level + 1)}` : '') + '/s');
     spec.setText(this.specialText(t.type));
     kills.setText(String(t.kills));
     dealt.setText(String(Math.round(t.dealt)));
@@ -845,7 +1661,7 @@ class Game extends UIScene {
     } else {
       sb.up.setLabel('MAX LEVEL').setEnabled(false);
     }
-    sb.recall.setLabel(this.waveActive ? 'RECALL (BUILD ONLY)' : 'RECALL TO HAND').setEnabled(!this.waveActive);
+    sb.recall.setLabel(this.waveActive ? 'RECALL (BUILD ONLY)' : 'RECALL TO HAND').setEnabled(!this.waveActive && !this.busy);
     sb.sell.setLabel(`SELL  +$${Math.floor(t.spent * 0.5)}`);
   }
 
@@ -859,17 +1675,19 @@ class Game extends UIScene {
     if (this.statsPanel) {
       const p = this.statsPanel;
       this.statsPanel = null; this.paused = false;
-      this.time.delayedCall(0, () => p.destroy());
+      p.each(o => { if (o.input) o.disableInteractive(); });
+      this.tweens.add({ targets: p, alpha: 0, duration: 120, onComplete: () => p.destroy() });
       return;
     }
     if (this.gameOver) return;
     this.paused = true;
-    const c = this.statsPanel = this.add.container(0, 0).setDepth(25);
+    const c = this.statsPanel = this.add.container(0, 0).setDepth(25).setAlpha(0);
+    this.tweens.add({ targets: c, alpha: 1, duration: 150 });
     const dim = this.add.rectangle(0, 0, W, H, 0x000000, 0.6).setOrigin(0).setInteractive();
     dim.on('pointerdown', () => this.toggleStats());
     c.add(dim);
 
-    const pw = 480, ph = 410, px = W / 2 - pw / 2, py = TOP + 36;
+    const pw = 480, ph = 456, px = W / 2 - pw / 2, py = TOP + 26;
     this.panel(px, py, pw, ph, null, c).setInteractive();
     c.add(this.txt(px + 20, py + 16, '// RUN STATS', { fontSize: '16px', fontStyle: 'bold', color: '#ffffff' }));
     c.add(this.txt(px + pw - 20, py + 20, '[PAUSED]', { fontSize: '11px', color: hex(C.credit) }).setOrigin(1, 0));
@@ -887,20 +1705,19 @@ class Game extends UIScene {
     column(px + 20, 'RUN', [
       ['WAVE', this.state.wave], ['KILLS', s.kills], ['LEAKS', s.leaks],
       ['CREDITS EARNED', s.earned], ['TURRETS DEPLOYED', s.built], ['DAMAGE DEALT', Math.round(s.dealt)],
-      ['CARDS IN HAND', this.hand.length], ['TYPES UNLOCKED', `${this.unlockedTypes().length}/${TYPE_ORDER.length}`],
+      ['DECK SIZE', this.ownedCards().length], ['ON FIELD', `${this.towers.length}/${this.towerCap()}`],
+      ['TYPES UNLOCKED', `${this.unlockedTypes().length}/${TYPE_ORDER.length}`], ['REROUTES', s.reroutes],
     ]);
     column(px + 260, 'MODIFIERS', [
       ['DAMAGE', pct(m.dmg)], ['RANGE', pct(m.range)], ['FIRE RATE', pct(1 / m.rate)],
-      ['COST', pct(m.cost)], ['BOUNTY', pct(m.bounty)], ['INTEREST', Math.round(m.interest * 100) + '%'],
-      ['CRIT CHANCE', Math.round(m.crit * 100) + '%'], ['PLASMA RADIUS', pct(m.splash)], ['CRYO POWER', pct(1 / m.slow)],
-      ['TESLA ARCS', '+' + m.chain],
+      ['UPGRADE COST', pct(m.upCost)], ['BOUNTY', pct(m.bounty)], ['INTEREST', Math.round(m.interest * 100) + '%'],
+      ['CRIT CHANCE', Math.round(m.crit * 100) + '%'], ['CARDS / WAVE', HAND_SIZE + m.draw], ['PLASMA RADIUS', pct(m.splash)],
+      ['CRYO POWER', pct(1 / m.slow)], ['TESLA ARCS', '+' + m.chain], ['TURRET SLOTS', this.towerCap()],
     ]);
 
-    const counts = {};
-    this.perks.forEach(p => counts[p] = (counts[p] || 0) + 1);
-    const list = Object.entries(counts).map(([n, k]) => k > 1 ? `${n} x${k}` : n).join(', ') || 'none yet';
-    c.add(this.txt(px + 20, py + 292, 'AUGMENTS', { fontSize: '11px', color: hex(C.accent) }));
-    c.add(this.txt(px + 20, py + 310, list, { fontSize: '12px', color: '#d8f6ff', wordWrap: { width: pw - 40 }, lineSpacing: 4 }));
+    const list = this.augs.map(a => a.def.name + (a.def.value ? ` (${a.def.value(this, a)})` : '')).join(', ') || 'none yet';
+    c.add(this.txt(px + 20, py + 330, `AUGMENTS ${this.augs.length}/${MAX_AUGS}`, { fontSize: '11px', color: hex(C.accent) }));
+    c.add(this.txt(px + 20, py + 348, list, { fontSize: '12px', color: '#d8f6ff', wordWrap: { width: pw - 40 }, lineSpacing: 4 }));
     this.button(c, px + 20, py + ph - 44, 150, 30, 'QUIT TO MENU', () => this.goTo('menu'), { size: 12, color: C.danger });
     this.button(c, px + pw - 140, py + ph - 44, 120, 30, 'CLOSE [ESC]', () => this.toggleStats(), { size: 12 });
   }
@@ -913,15 +1730,17 @@ class Game extends UIScene {
   }
 
   onDown(p, over) {
-    if (over.length || this.shopOpen || this.gameOver || this.paused) return;
+    if (over.length || this.shopOpen || this.gameOver || this.paused || this.busy) return;
     const px = p.worldX, py = p.worldY - TOP;
     if (py < 0 || py >= MAP_H || px < 0 || px >= MAP_W) return;
     const tx = Math.floor(px / TILE), ty = Math.floor(py / TILE);
+    const cx = tx * TILE + TILE / 2, cy = TOP + ty * TILE + TILE / 2;
     if (p.rightButtonDown()) { this.selected = null; this.renderHand(); this.closeSidebar(); return; }
     // Utility cards act on the tile itself (elevate also works under an existing turret)
     const selType = this.selected && this.selected.split(':')[0];
     if (selType && UTILITY[selType]) {
-      if (this.useUtility(selType, tx, ty)) this.consumeSelected();
+      if (this.utilityValid(selType, tx, ty)) { this.consumeSelected(cx, cy); this.useUtility(selType, tx, ty); }
+      else this.useUtility(selType, tx, ty);
       return;
     }
     const t = this.towerAt[tx + ',' + ty];
@@ -929,19 +1748,35 @@ class Game extends UIScene {
     if (this.selTower) { this.closeSidebar(); return; }
     if (!this.selected) return;
     if (!this.buildable(tx, ty)) { this.floatText(px, p.worldY, 'BLOCKED', hex(C.danger)); return; }
-    const card = this.consumeSelected();
-    if (card) this.placeTower(tx, ty, card.type, card.level);
+    if (this.atCap()) {
+      this.floatText(cx, cy, `TURRET LIMIT ${this.towerCap()}`, hex(C.danger));
+      this.pulse(this.slotsT, 1.5);
+      return;
+    }
+    const card = this.consumeSelected(cx, cy);
+    if (card) {
+      this.placeTower(tx, ty, card.type, card.level);
+      if (this.nextSet && this.nextSet.has(tx + ',' + ty)) this.floatText(cx, cy - 14, 'ON NEXT ROUTE', hex(C.route), 11);
+    }
   }
 
   isHigh(tx, ty) { return this.grid[ty][tx] === HIGH; }
   buildable(tx, ty) { const g = this.grid[ty][tx]; return g === OPEN || g === HIGH; }
 
-  // Removes the selected card from the hand; keeps another copy of the same card
-  // selected (if any) so you can deploy several in a row.
-  consumeSelected() {
+  // Removes the selected card from the hand (it flies onto the grid); keeps another copy
+  // of the same card selected (if any) so you can deploy several in a row.
+  consumeSelected(wx, wy) {
     const card = this.selCard, idx = this.hand.indexOf(card);
     if (idx < 0) return null;
     this.hand.splice(idx, 1);
+    const hc = this.handCards.find(h => h.card === card);
+    if (hc) {
+      this.handCards = this.handCards.filter(h => h !== hc);
+      hc.each(o => { if (o.input) o.disableInteractive(); });
+      this.tweens.killTweensOf(hc);
+      hc.setDepth(14);
+      this.tweens.add({ targets: hc, x: wx, y: wy, scale: 0.25, rotation: 0, alpha: 0, duration: 240, ease: 'Cubic.easeIn', onComplete: () => hc.destroy() });
+    }
     this.selCard = this.sortedHand().find(c => c.type === card.type && c.level === card.level) || null;
     this.renderHand();
     return card;
@@ -959,15 +1794,27 @@ class Game extends UIScene {
       this.floatText(x, y, msg, hex(C.danger));
       return false;
     }
+    const color = UTILITY[type].color;
     this.grid[ty][tx] = type === 'demolish' ? OPEN : HIGH;
-    this.drawMap();
-    this.ring(x, y, 16, UTILITY[type].color, 0.9, 400);
-    this.floatText(x, y - 10, type === 'demolish' ? 'CLEARED' : 'ELEVATED', hex(UTILITY[type].color));
+    this.time.delayedCall(200, () => {
+      this.drawMap();
+      this.ring(x, y, 16, color, 0.9, 420);
+      this.burst(x, y, color, type === 'demolish' ? 16 : 12);
+      if (type === 'demolish') this.cameras.main.shake(100, 0.003);
+      else {
+        // rising slab flash
+        const slab = this.add.rectangle(x, y + 8, TILE - 4, TILE - 4, C.high, 0.35).setDepth(1.5);
+        this.tweens.add({ targets: slab, y: y - 4, alpha: 0, duration: 380, ease: 'Cubic.easeOut', onComplete: () => slab.destroy() });
+        const t = this.towerAt[tx + ',' + ty];
+        if (t) this.tweens.add({ targets: t.ct, y: t.y - 3, duration: 300, ease: 'Back.easeOut' });
+      }
+      this.floatText(x, y - 10, type === 'demolish' ? 'CLEARED' : 'ELEVATED', hex(color));
+    });
     return true;
   }
 
-  brackets(g, x, y, color) {
-    const s = TILE / 2 - 2, L = 7;
+  brackets(g, x, y, color, s = TILE / 2 - 2) {
+    const L = 7;
     g.lineStyle(2, color, 0.9);
     for (const [sx, sy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
       const cx = x + sx * s, cy = y + sy * s;
@@ -980,23 +1827,24 @@ class Game extends UIScene {
     const g = this.rangeGfx;
     g.clear();
     if (this.shopOpen) return;
+    const breathe = 1 + Math.sin(this.time.now / 180) * 0.06;
     const sel = this.selTower;
     if (sel) {
       const r = this.rangeOf(sel);
       g.fillStyle(sel.def.color, 0.06).fillCircle(sel.x, sel.y, r);
       g.lineStyle(1.5, sel.def.color, 0.7).strokeCircle(sel.x, sel.y, r);
-      this.brackets(g, sel.x, sel.y, C.accent);
+      this.brackets(g, sel.x, sel.y, C.accent, (TILE / 2 - 2) * breathe);
     }
     const h = this.hoverTile;
-    if (!h || this.gameOver || this.paused) return;
+    if (!h || this.gameOver || this.paused || this.busy) return;
     const cx = h.tx * TILE + TILE / 2, cy = TOP + h.ty * TILE + TILE / 2;
     const ht = this.towerAt[h.tx + ',' + h.ty];
     const selType = this.selected && this.selected.split(':')[0];
     if (!sel && selType && UTILITY[selType]) {
       const ok = this.utilityValid(selType, h.tx, h.ty);
-      this.brackets(g, cx, cy, ok ? UTILITY[selType].color : C.danger);
+      this.brackets(g, cx, cy, ok ? UTILITY[selType].color : C.danger, (TILE / 2 - 2) * breathe);
       if (ok && ht && selType === 'elevate')  // preview the boosted range
-        g.lineStyle(1.5, 0x9dff5a, 0.6).strokeCircle(ht.x, ht.y, this.rangeFor(ht.type, ht.level, true));
+        g.lineStyle(1.5, C.high, 0.6).strokeCircle(ht.x, ht.y, this.rangeFor(ht.type, ht.level, true));
       return;
     }
     if (ht) {
@@ -1006,23 +1854,30 @@ class Game extends UIScene {
     }
     if (sel || !this.selected) return;
     const [type, lvl] = this.selected.split(':');
-    const open = this.buildable(h.tx, h.ty);
-    const col = open ? C.accent : C.danger;
-    this.brackets(g, cx, cy, col);
+    const open = this.buildable(h.tx, h.ty) && !this.atCap();
+    const onRoute = this.nextSet && this.nextSet.has(h.tx + ',' + h.ty);
+    const col = !open ? C.danger : onRoute ? C.route : C.accent;
+    this.brackets(g, cx, cy, col, (TILE / 2 - 2) * breathe);
     if (open) {
-      g.lineStyle(1, col, 0.45).strokeCircle(cx, cy, this.rangeFor(type, Number(lvl), this.isHigh(h.tx, h.ty)));
-      g.fillStyle(TOWERS[type].color, 0.3).fillCircle(cx, cy, 8);
+      const r = this.rangeFor(type, Number(lvl), this.isHigh(h.tx, h.ty));
+      g.fillStyle(col, 0.04).fillCircle(cx, cy, r);
+      g.lineStyle(1, col, 0.5).strokeCircle(cx, cy, r);
+      g.fillStyle(TOWERS[type].color, 0.35).fillCircle(cx, cy, 8);
     }
   }
 
   // ---------- towers ----------
-  upgradeCost(t) { return Math.round(t.def.cost * 0.75 * t.level * this.mods.cost); }
-  dmgFor(type, lvl) { return TOWERS[type].dmg * this.mods.dmg * (1 + 0.5 * (lvl - 1)); }
+  upgradeCost(t) { return Math.round(t.def.cost * 0.75 * t.level * this.mods.upCost); }
+  dmgFor(type, lvl) { return TOWERS[type].dmg * this.mods.dmg * LVL_DMG[lvl - 1]; }
   rangeFor(type, lvl, high = false) {
-    return TOWERS[type].range * this.mods.range * (1 + 0.1 * (lvl - 1)) * (high ? ELEVATED_RANGE : 1);
+    return TOWERS[type].range * this.mods.range * LVL_RANGE[lvl - 1] * (high ? ELEVATED_RANGE : 1);
   }
-  dmgOf(t, lvl = t.level) { return this.dmgFor(t.type, lvl); }
-  rangeOf(t, lvl = t.level) { return this.rangeFor(t.type, lvl, this.isHigh(t.tx, t.ty)); }
+  rateFor(type, lvl) { return TOWERS[type].rate * this.mods.rate * LVL_RATE[lvl - 1]; }   // ms between shots
+  towerCap() { return BASE_SLOTS + this.mods.slots; }
+  atCap() { return this.towers.length >= this.towerCap(); }
+  // Placed turrets also get their per-turret augment bonuses (synergies)
+  dmgOf(t, lvl = t.level) { return this.dmgFor(t.type, lvl) * (1 + this.towerBonus(t, 'tdmg', lvl)); }
+  rangeOf(t, lvl = t.level) { return this.rangeFor(t.type, lvl, this.isHigh(t.tx, t.ty)) * (1 + this.towerBonus(t, 'trange', lvl)); }
 
   setTowerLevel(t, level) {
     t.level = level;
@@ -1032,24 +1887,40 @@ class Game extends UIScene {
 
   placeTower(tx, ty, type, level) {
     const def = TOWERS[type], x = tx * TILE + TILE / 2, y = TOP + ty * TILE + TILE / 2;
-    const glow = this.add.circle(x, y, 16, def.color, 0.1).setDepth(2);
-    const base = this.add.star(x, y, 6, 14.7, 17, 0x0d1626).setStrokeStyle(1.5, def.color, 0.85).setDepth(2);
-    const barrel = this.add.rectangle(x, y, 15, 4, def.color).setOrigin(0, 0.5).setDepth(2);
-    const head = this.add.circle(x, y, 6, def.color).setDepth(2);
-    const pips = [-5, 5].map(o => this.add.rectangle(x + o, y + 12, 6, 2, def.color).setDepth(2).setVisible(false));
+    // On a plateau the turret sits a little higher, on its top face
+    const ct = this.add.container(x, y - (this.isHigh(tx, ty) ? 3 : 0)).setDepth(2);
+    const shadow = this.add.ellipse(1, 6, 32, 14, 0x000000, 0.35);
+    const glow = this.add.circle(0, 0, 17, def.color, 0.16);
+    const base = this.add.star(0, 0, 6, 14.7, 17, 0x0d1626).setStrokeStyle(1.5, def.color, 0.85);
+    const ringIn = this.add.circle(0, 0, 9, 0x0a1220).setStrokeStyle(1, def.color, 0.4);
+    const barrel = this.add.rectangle(0, 0, 15, 4, def.color).setOrigin(0, 0.5);
+    const head = this.add.circle(0, 0, 6, def.color);
+    const core = this.add.circle(0, 0, 2.2, 0xffffff, 0.85);
+    const pips = [-5, 5].map(o => this.add.rectangle(o, 12, 6, 2, def.color).setVisible(false));
+    ct.add([shadow, glow, base, ringIn, barrel, head, core, ...pips]);
+    barrel.rotation = -Math.PI / 2;
     const t = { tx, ty, x, y, type, def, level: 1, cd: 0, spent: this.cardValue(type, level), kills: 0, dealt: 0, mode: 'FIRST',
-      barrel, head, pips, parts: [glow, base, barrel, head, ...pips] };
+      ct, glow, barrel, head, pips };
     this.setTowerLevel(t, level);
     this.towers.push(t);
     this.towerAt[tx + ',' + ty] = t;
     this.stats.built++;
-    this.ring(x, y, 14, def.color, 0.8);
+    // drop-in
+    const ty0 = ct.y;
+    ct.setScale(1.6).setAlpha(0).setY(ty0 - 14);
+    this.tweens.add({ targets: ct, scale: 1, alpha: 1, y: ty0, duration: 260, ease: 'Back.easeOut',
+      onComplete: () => { this.ring(x, y, 14, def.color, 0.8); this.burst(x, y, def.color, 8); } });
+    this.tweens.add({ targets: glow, alpha: { from: 0.45, to: 1 }, duration: 900 + Math.random() * 300, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
   }
 
   removeTower(t) {
-    t.parts.forEach(o => o.destroy());
+    this.tweens.killTweensOf(t.glow);
+    this.tweens.killTweensOf(t.barrel);
+    this.tweens.killTweensOf(t.ct);
     delete this.towerAt[t.tx + ',' + t.ty];
     this.towers = this.towers.filter(o => o !== t);
+    const ct = t.ct;
+    this.tweens.add({ targets: ct, scale: 0.2, alpha: 0, duration: 200, ease: 'Cubic.easeIn', onComplete: () => ct.destroy() });
   }
 
   upgradeTower(t) {
@@ -1058,7 +1929,11 @@ class Game extends UIScene {
     if (this.state.gold < cost) { this.floatText(t.x, t.y - 12, 'INSUFFICIENT CREDITS', hex(C.danger)); return; }
     this.state.gold -= cost; t.spent += cost;
     this.setTowerLevel(t, t.level + 1);
+    const hs = t.head.scale;
+    t.head.setScale(hs * 1.8);
+    this.tweens.add({ targets: t.head, scale: hs, duration: 300, ease: 'Back.easeOut' });
     this.ring(t.x, t.y, 16, C.ok, 0.9, 400);
+    this.burst(t.x, t.y, C.ok, 14);
     this.floatText(t.x, t.y - 12, `MK ${ROMAN[t.level - 1]}`, hex(C.ok));
   }
 
@@ -1066,14 +1941,16 @@ class Game extends UIScene {
     const refund = Math.floor(t.spent * 0.5);
     this.state.gold += refund;
     this.removeTower(t);
+    this.burst(t.x, t.y, C.credit, 12);
     this.floatText(t.x, t.y, '+' + refund, hex(C.credit));
   }
 
   recallTower(t) {
-    if (this.waveActive) return;
+    if (this.waveActive || this.busy) return;
     this.closeSidebar();
     this.removeTower(t);
-    this.addCard(t.type, t.level);
+    this.hand.push({ type: t.type, level: t.level });
+    this.renderHand();
     this.floatText(t.x, t.y, 'RECALLED', hex(C.accent));
   }
 
@@ -1101,20 +1978,28 @@ class Game extends UIScene {
     const color = crit ? 0xffffff : d.color;
     const ang = Phaser.Math.Angle.Between(t.x, t.y, target.x, target.y);
     t.barrel.rotation = ang;
-    const sx = t.x + Math.cos(ang) * 15, sy = t.y + Math.sin(ang) * 15;
+    const sx = t.x + Math.cos(ang) * 15, sy = t.ct.y + Math.sin(ang) * 15;
+    // recoil + muzzle flash
+    this.tweens.killTweensOf(t.barrel);
+    t.barrel.scaleX = 0.55;
+    this.tweens.add({ targets: t.barrel, scaleX: 1, duration: 150, ease: 'Quad.easeOut' });
+    this.flashes.push({ x: sx, y: sy, color, life: 90, max: 90, r: d.pierce ? 7 : 4.5 });
+    if (crit) this.floatText(target.x, target.y - 14, 'CRIT', '#ffffff', 10);
 
     if (d.beam) {
       this.beam(sx, sy, target.x, target.y, color);
       this.damage(target, dmg, t);
+      this.burst(target.x, target.y, color, 2);
     } else if (d.chain) {
       // Arc to the target, then jump to nearby enemies with falloff
       const hit = new Set();
       let cur = target, fx = sx, fy = sy, amt = dmg;
       for (let i = 0; i <= d.chain + m.chain && cur; i++) {
-        this.beam(fx, fy, cur.x, cur.y, color, 160, 2);
+        this.zap(fx, fy, cur.x, cur.y, color);
         this.damage(cur, amt, t);
+        this.burst(cur.x, cur.y, color, 3);
         hit.add(cur);
-        fx = cur.x; fy = cur.y; amt *= 0.7;
+        fx = cur.x; fy = cur.y; amt *= m.noFalloff ? 1 : 0.7;
         let next = null, nd = 75;
         for (const e of this.enemies) {
           if (e.dead || hit.has(e)) continue;
@@ -1126,17 +2011,32 @@ class Game extends UIScene {
     } else if (d.pierce) {
       // Hits everything along the line out to max range
       const r = this.rangeOf(t), ex = t.x + Math.cos(ang) * r, ey = t.y + Math.sin(ang) * r;
-      this.beam(sx, sy, ex, ey, color, 260, 3);
+      this.beam(sx, sy, ex, ey, color, 300, 3);
+      this.cameras.main.shake(60, 0.0015);
       for (const e of this.enemies)
-        if (!e.dead && this.distToSegment(e.x, e.y, sx, sy, ex, ey) <= e.r + 4) this.damage(e, dmg, t);
+        if (!e.dead && this.distToSegment(e.x, e.y, sx, sy, ex, ey) <= e.r + 4) { this.damage(e, dmg, t); this.burst(e.x, e.y, color, 4); }
     } else {
       const gfx = this.add.circle(sx, sy, d.splash ? 5 : 3, color).setDepth(4);
+      if (d.splash) gfx.setStrokeStyle(2, 0xffffff, 0.6);
       this.bullets.push({
-        x: sx, y: sy, tx: target.x, ty: target.y, target, src: t, speed: d.speed, dmg, gfx, dead: false,
+        x: sx, y: sy, tx: target.x, ty: target.y, target, src: t, speed: d.speed, dmg, gfx, dead: false, color,
+        r: d.splash ? 5 : 3,
         splash: d.splash ? d.splash * m.splash : 0,
         slow: d.slow ? Math.max(0.15, d.slow * m.slow) : 0,
         slowTime: d.slowTime ? d.slowTime * m.slowTime : 0,
       });
+    }
+  }
+
+  // Jagged lightning: a beam made of short jittered segments
+  zap(x1, y1, x2, y2, color) {
+    const n = Math.max(2, Math.round(Math.hypot(x2 - x1, y2 - y1) / 14));
+    let px = x1, py = y1;
+    for (let i = 1; i <= n; i++) {
+      const u = i / n, j = i === n ? 0 : 6;
+      const nx = x1 + (x2 - x1) * u + Phaser.Math.FloatBetween(-j, j), ny = y1 + (y2 - y1) * u + Phaser.Math.FloatBetween(-j, j);
+      this.beam(px, py, nx, ny, color, 170, 2);
+      px = nx; py = ny;
     }
   }
 
@@ -1148,12 +2048,14 @@ class Game extends UIScene {
 
   impact(b) {
     if (b.splash) {
-      const blast = this.add.circle(b.tx, b.ty, b.splash, 0xff2bd6, 0.18).setStrokeStyle(2, 0xff2bd6, 0.6).setDepth(4);
-      this.tweens.add({ targets: blast, alpha: 0, scale: 1.15, duration: 260, onComplete: () => blast.destroy() });
+      const blast = this.add.circle(b.tx, b.ty, b.splash, 0xff2bd6, 0.22).setStrokeStyle(2, 0xff2bd6, 0.7).setDepth(4).setScale(0.3);
+      this.tweens.add({ targets: blast, alpha: 0, scale: 1.1, duration: 320, ease: 'Cubic.easeOut', onComplete: () => blast.destroy() });
+      this.burst(b.tx, b.ty, 0xff2bd6, 14);
       for (const e of this.enemies)
         if (!e.dead && Phaser.Math.Distance.Between(b.tx, b.ty, e.x, e.y) <= b.splash + e.r) this.damage(e, b.dmg, b.src);
     } else if (!b.target.dead) {
       if (b.slow) { b.target.slowUntil = this.now + b.slowTime; b.target.slowFactor = b.slow; }
+      this.burst(b.tx, b.ty, b.color, 3);
       this.damage(b.target, b.dmg, b.src);
     }
   }
@@ -1162,16 +2064,19 @@ class Game extends UIScene {
   spawnEnemy(type) {
     const d = ENEMIES[type], hp = Math.round(d.hp * this.hpScale);
     const [x, y] = this.path[0];
-    const glow = this.add.circle(x, y, d.r * 1.5, d.color, 0.15).setDepth(3);
-    const body = this.add.star(x, y, d.pts, d.r * d.inner, d.r, d.color).setStrokeStyle(1.5, 0xffffff, 0.5).setDepth(3);
-    this.enemies.push({ type, x, y, hp, maxHp: hp, speed: d.speed, gold: d.gold, r: d.r, color: d.color,
-      wp: 1, progress: 0, slowUntil: 0, slowFactor: 1, body, glow, spin: Phaser.Math.FloatBetween(-2, 2), dead: false });
+    const glow = this.add.circle(x, y, d.r * 1.6, d.color, 0.15).setDepth(3);
+    const body = this.add.star(x, y, d.pts, d.r * d.inner, d.r, d.color).setStrokeStyle(1.5, 0xffffff, 0.5).setDepth(3).setScale(0.2);
+    this.tweens.add({ targets: body, scale: 1, duration: 260, ease: 'Back.easeOut' });
+    this.enemies.push({ type, x, y, hp, maxHp: hp, speed: d.speed, gold: d.gold, r: d.r, color: d.color, leak: d.leak,
+      wp: 1, progress: 0, slowUntil: 0, slowFactor: 1, flash: 0, body, glow, spin: Phaser.Math.FloatBetween(-2, 2), dead: false });
   }
 
-  damage(e, amt, src) {
+  damage(e, amt, src, secondary = false) {
     if (e.dead) return;
+    if (this.mods.slowVuln && this.now < e.slowUntil) amt *= 1 + this.mods.slowVuln;   // Shatter Protocol
     const dealt = Math.min(amt, e.hp);
     e.hp -= amt;
+    e.flash = 70;
     this.stats.dealt += dealt;
     if (src) src.dealt += dealt;
     if (e.hp <= 0) {
@@ -1183,54 +2088,152 @@ class Game extends UIScene {
       this.stats.earned += g;
       this.floatText(e.x, e.y, '+' + g, hex(C.credit), 11);
       this.ring(e.x, e.y, e.r, e.color, 0.9, 350);
+      this.burst(e.x, e.y, e.color, e.type === 'mothership' ? 40 : 10);
+      if (e.type === 'mothership') { this.burst(e.x, e.y, 0xffffff, 20); this.cameras.main.shake(250, 0.006); }
+      for (const a of this.augs) if (a.def.onKill) a.def.onKill(this, a, e, src);
+      // Chain Reaction: plasma kills detonate (secondary blasts don't chain further)
+      if (this.mods.chainBlast && src && src.type === 'plasma' && !secondary) {
+        const R = 48;
+        const blast = this.add.circle(e.x, e.y, R, 0xff2bd6, 0.25).setStrokeStyle(2, 0xffffff, 0.7).setDepth(4).setScale(0.2);
+        this.tweens.add({ targets: blast, scale: 1, alpha: 0, duration: 280, ease: 'Cubic.easeOut', onComplete: () => blast.destroy() });
+        this.burst(e.x, e.y, 0xff2bd6, 12);
+        for (const o of this.enemies)
+          if (!o.dead && o !== e && Phaser.Math.Distance.Between(e.x, e.y, o.x, o.y) <= R + o.r) this.damage(o, amt * 0.5, src, true);
+      }
     }
   }
 
+  // Wave n: more enemies every wave, growing faster later on, sent in uneven clumps
   startWave() {
-    if (this.waveActive || this.shopOpen || this.gameOver || this.paused) return;
+    if (this.waveActive || this.shopOpen || this.gameOver || this.paused || this.busy) return;
     const n = ++this.state.wave;
     const list = [];
-    for (let i = 0; i < 6 + n * 2; i++) {
+    const count = 8 + n * 3 + Math.floor(n * n / 10);
+    for (let i = 0; i < count; i++) {
       let type = 'drone';
       if (n >= 2 && Math.random() < 0.3) type = 'scout';
-      if (n >= 4 && Math.random() < 0.2) type = 'tank';
+      if (n >= 4 && Math.random() < 0.22) type = 'tank';
       list.push(type);
     }
-    if (n % 5 === 0) list.push('mothership');
+    if (n % 5 === 0) for (let i = 0; i < Math.floor(n / 5); i++) list.push('mothership');
     this.toSpawn = list;
+    this.waveTotal = list.length;
     this.hpScale = Math.pow(1.13, n - 1);
-    this.spawnGap = Math.max(250, 800 - n * 25);
+    this.spawnGap = Math.max(180, 650 - n * 22);
     this.spawnTimer = 0;
     this.waveActive = true;
+    this.hidePileTip();
+    this.banner(`WAVE ${n}`, `${list.length} HOSTILES INBOUND`, C.danger, 700);
   }
 
   endWave() {
     this.waveActive = false;
-    const bonus = 20 + this.state.wave * 3;
-    const interest = Math.floor(this.state.gold * this.mods.interest);
+    this.busy = true; this.busyLabel = '// SECTOR CLEAR';
+    const w = this.state.wave;
+    const bonus = 20 + w * 3;
+    const interest = Math.min(30, Math.floor(this.state.gold * this.mods.interest));
+    // per-wave augment effects (Hull Plating, Momentum Core…)
+    for (const a of this.augs) if (a.def.onWaveEnd) a.def.onWaveEnd(this, a);
+    this.recomputeMods();
     this.state.gold += bonus + interest;
     this.stats.earned += bonus + interest;
-    this.floatText(W / 2, TOP + MAP_H / 2, `WAVE ${this.state.wave} NEUTRALIZED  +${bonus + interest}`, hex(C.ok), 20);
-    this.shopOpen = true;   // block launching until the shop has opened
-    this.time.delayedCall(900, () => { this.shopOpen = false; this.openShop(true); });
+    this.selected = null;
+    this.closeSidebar();
+    this.banner(`WAVE ${w} NEUTRALIZED`, `+${bonus + interest} CREDITS`, C.ok, 900);
+    this.discardHand();
+    const shift = w % SHIFT_EVERY === 0;
+    this.time.delayedCall(1400, () => {
+      if (this.gameOver) return;
+      if (shift) this.reroute(() => this.finishWave());
+      else this.finishWave();
+    });
+  }
+
+  finishWave() {
+    this.busy = false;
+    this.drawnThisRound = false;
+    this.extraDraws = 0;
+    if ((this.state.wave + 1) % SHIFT_EVERY === 0) this.planNextPath();
+    this.openShop(true);
+  }
+
+  // The conduit retracts, then a new route is traced in. Turrets in the way return to the hand.
+  reroute(done) {
+    this.busyLabel = '// REROUTING';
+    this.stats.reroutes++;
+    this.banner('SECTOR REROUTE', 'HOSTILE ROUTE RECALCULATED', C.route, 1300);
+    this.cameras.main.shake(300, 0.003);
+    this.ghostGfx.clear();
+    const sweep = this.add.rectangle(0, TOP + MAP_H / 2, 4, MAP_H, C.route, 0.8).setDepth(9);
+    const trail = this.add.rectangle(0, TOP + MAP_H / 2, 60, MAP_H, C.route, 0.08).setOrigin(1, 0.5).setDepth(9);
+    this.tweens.add({ targets: [sweep, trail], x: W + 60, duration: 1500, ease: 'Sine.easeInOut', onComplete: () => { sweep.destroy(); trail.destroy(); } });
+    this.tweens.addCounter({
+      from: 1, to: 0, duration: 500, ease: 'Quad.easeIn',
+      onUpdate: tw => this.drawPath(tw.getValue()),
+      onComplete: () => {
+        const cells = this.nextCells || this.makePathCells(this.pathCells);
+        this.nextCells = null; this.nextSet = null;
+        const bumped = this.applyPath(cells);
+        this.drawMap();
+        for (const t of bumped) {
+          this.removeTower(t);
+          this.hand.push({ type: t.type, level: t.level });
+          this.burst(t.x, t.y, t.def.color, 10);
+          this.floatText(t.x, t.y, 'TO HAND', hex(C.route), 11);
+        }
+        if (bumped.length) this.renderHand();
+        this.tweens.addCounter({
+          from: 0, to: 1, duration: 1300, ease: 'Sine.easeInOut',
+          onUpdate: tw => this.drawPath(tw.getValue()),
+          onComplete: () => { this.drawPath(1); this.time.delayedCall(350, done); },
+        });
+      },
+    });
+  }
+
+  // Full-width announcement band across the middle of the map
+  banner(title, sub, color, hold = 900) {
+    if (this.bannerC) this.bannerC.destroy();
+    const cy = TOP + MAP_H / 2;
+    const c = this.bannerC = this.add.container(0, 0).setDepth(16);
+    const band = this.add.rectangle(W / 2, cy, W, 78, 0x000000, 0.6).setScale(1, 0);
+    const l1 = this.add.rectangle(W / 2, cy - 39, W, 1.5, color, 0.9).setScale(0, 1);
+    const l2 = this.add.rectangle(W / 2, cy + 39, W, 1.5, color, 0.9).setScale(0, 1);
+    const t = this.txt(W / 2 - 60, cy - 9, title, { fontSize: '28px', fontStyle: 'bold', color: hex(color), stroke: '#000', strokeThickness: 4 })
+      .setOrigin(0.5).setAlpha(0);
+    const s = this.txt(W / 2 + 60, cy + 21, sub, { fontSize: '12px', color: '#d8f6ff' }).setOrigin(0.5).setAlpha(0);
+    c.add([band, l1, l2, t, s]);
+    this.tweens.add({ targets: band, scaleY: 1, duration: 180, ease: 'Cubic.easeOut' });
+    this.tweens.add({ targets: [l1, l2], scaleX: 1, duration: 320, ease: 'Cubic.easeOut' });
+    this.tweens.add({ targets: t, x: W / 2, alpha: 1, duration: 320, delay: 60, ease: 'Cubic.easeOut' });
+    this.tweens.add({ targets: s, x: W / 2, alpha: 1, duration: 320, delay: 120, ease: 'Cubic.easeOut' });
+    this.tweens.add({ targets: c, alpha: 0, delay: 320 + hold, duration: 300,
+      onComplete: () => { c.destroy(); if (this.bannerC === c) this.bannerC = null; } });
   }
 
   showGameOver() {
     this.gameOver = true;
     this.state.lives = 0;
     this.closeSidebar();
+    this.hidePileTip();
     if (this.statsPanel) this.toggleStats();
     const reached = this.state.wave;
     const best = Math.max(reached, this.getNum('rtd-best'));
+    const newBest = reached > this.getNum('rtd-best');
     this.setNum('rtd-best', best);
-    const c = this.add.container(0, 0).setDepth(30);
+    this.cameras.main.shake(400, 0.01);
+    const c = this.add.container(0, 0).setDepth(30).setAlpha(0);
+    this.tweens.add({ targets: c, alpha: 1, duration: 400 });
     c.add(this.add.rectangle(0, 0, W, H, 0x000000, 0.82).setOrigin(0).setInteractive());
     const cy = H / 2;
-    c.add(this.txt(W / 2, cy - 90, 'CORE BREACHED', { fontSize: '40px', fontStyle: 'bold', color: hex(C.danger) }).setOrigin(0.5));
-    c.add(this.txt(W / 2, cy - 40, `WAVE ${reached}   //   BEST ${best}`, { fontSize: '18px', color: '#ffffff' }).setOrigin(0.5));
+    const title = this.txt(W / 2, cy - 90, 'CORE BREACHED', { fontSize: '40px', fontStyle: 'bold', color: hex(C.danger) }).setOrigin(0.5).setScale(1.6);
+    this.tweens.add({ targets: title, scale: 1, duration: 500, ease: 'Back.easeOut' });
+    c.add(title);
+    c.add(this.txt(W / 2, cy - 40, `WAVE ${reached}   //   BEST ${best}${newBest ? '  NEW RECORD' : ''}`,
+      { fontSize: '18px', color: newBest ? hex(C.credit) : '#ffffff' }).setOrigin(0.5));
     c.add(this.txt(W / 2, cy - 10, `KILLS ${this.stats.kills}   //   TURRETS ${this.stats.built}   //   CREDITS ${this.stats.earned}`,
       { fontSize: '12px', color: hex(C.dim) }).setOrigin(0.5));
-    c.add(this.txt(W / 2, cy + 20, this.perks.join(', ') || 'no augments',
+    c.add(this.txt(W / 2, cy + 20, this.augs.map(a => a.def.name).join(', ') || 'no augments',
       { fontSize: '12px', color: '#b8d4ea', align: 'center', wordWrap: { width: W - 120 }, lineSpacing: 4 }).setOrigin(0.5, 0));
     this.button(c, W / 2 - 170, cy + 130, 160, 42, 'NEW RUN', () => {
       this.setNum('rtd-runs', this.getNum('rtd-runs') + 1);
@@ -1242,35 +2245,92 @@ class Game extends UIScene {
   // ---------- HUD refresh ----------
   refreshUI() {
     const s = this.state;
-    this.creditsT.setText(String(s.gold));
+    this.creditsT.setText(String(Math.round(this.shownGold)));
     this.coreT.setText(String(Math.max(0, s.lives))).setColor(s.lives <= 5 ? hex(C.danger) : '#ffffff');
     this.waveT.setText(String(s.wave));
     this.hostT.setText(String(this.toSpawn.length + this.enemies.length));
-    this.phaseT.setText(
-      this.gameOver ? '// CORE BREACHED' : this.paused ? '// PAUSED' : this.shopOpen ? '// SUPPLY DEPOT'
-        : this.waveActive ? `// WAVE ${s.wave} INBOUND` : '// DEPLOY PHASE');
-    this.ffBtn.setLabel(`» ${SPEEDS[this.speedIdx]}X`);
-    this.shopBtn.setLabel(this.shopOpen ? 'CLOSE' : 'SHOP').setEnabled(!this.waveActive && !this.gameOver);
+    this.updateAugValues();
+    this.slotsT.setText(`${this.towers.length}/${this.towerCap()}`).setColor(this.atCap() ? hex(C.danger) : '#ffffff');
 
-    const canLaunch = !this.waveActive && !this.shopOpen && !this.gameOver;
-    this.waveBtn.setLabel(canLaunch ? `LAUNCH\nWAVE ${s.wave + 1}` : this.waveActive ? `WAVE ${s.wave}\nIN PROGRESS` : 'IN SHOP');
+    // Waves left before the conduit reroutes (counting the current/next wave)
+    const base = this.waveActive ? s.wave : s.wave + 1;
+    const rem = Math.ceil(base / SHIFT_EVERY) * SHIFT_EVERY - base + 1;
+    this.rerouteT.setText(rem === 1 ? 'THIS WAVE' : `${rem} WAVES`).setColor(rem === 1 ? hex(C.route) : '#ffffff')
+      .setAlpha(rem === 1 ? 0.65 + 0.35 * Math.sin(this.time.now / 160) : 1);
+
+    const sel = this.selCard;
+    this.phaseT.setText(
+      this.gameOver ? '// CORE BREACHED' : this.paused ? '// PAUSED' : this.busy ? this.busyLabel : this.shopOpen ? '// SUPPLY DEPOT'
+        : sel ? (TOWERS[sel.type] && this.atCap() ? '// TURRET LIMIT REACHED'
+          : `// DEPLOY ${cardDef(sel.type).name}${sel.level > 1 ? ' ' + ROMAN[sel.level - 1] : ''}`)
+        : this.waveActive ? `// WAVE ${s.wave} INBOUND` : '// BUILD PHASE');
+    this.ffBtn.setLabel(`» ${SPEEDS[this.speedIdx]}X`);
+    this.shopBtn.setLabel(this.shopOpen ? 'CLOSE' : 'SHOP').setEnabled(!this.waveActive && !this.gameOver && !this.busy);
+    this.waveProg.scaleX = this.waveActive && this.waveTotal
+      ? Phaser.Math.Linear(this.waveProg.scaleX, 1 - (this.toSpawn.length + this.enemies.length) / this.waveTotal, 0.2) : 0;
+
+    const canLaunch = !this.waveActive && !this.shopOpen && !this.gameOver && !this.busy;
+    this.waveBtn.setLabel(canLaunch ? `LAUNCH\nWAVE ${s.wave + 1}` : this.waveActive ? `WAVE ${s.wave}\nIN PROGRESS` : this.busy ? 'STANDBY' : 'IN SHOP');
     this.waveBtn.setEnabled(canLaunch && !this.paused);
 
+    const dc = this.drawCost();
+    this.drawBtn.setLabel(`DRAW $${dc}`).setEnabled(!this.shopOpen && !this.busy && !this.gameOver
+      && s.gold >= dc && (this.drawPile.length + this.discard.length) > 0);
+    if (this.drawPile.length !== this.pileCounts[0] || this.discard.length !== this.pileCounts[1]) this.refreshPiles();
+
     if (this.selTower) this.updateSidebar();
+  }
+
+  // Credits roll toward their real value; gains pop the readout, leaks flash the core
+  animateHud(rawDelta) {
+    const s = this.state;
+    const diff = s.gold - this.shownGold;
+    this.shownGold = Math.abs(diff) < 0.5 ? s.gold : this.shownGold + diff * Math.min(1, rawDelta / 90);
+    if (s.gold > this.lastGold) this.pulse(this.creditsT, 1.18);
+    this.lastGold = s.gold;
+    if (s.lives < this.lastLives) {
+      this.pulse(this.coreT, 1.5);
+      this.leakFx.setAlpha(0.7);
+      this.tweens.killTweensOf(this.leakFx);
+      this.tweens.add({ targets: this.leakFx, alpha: 0, duration: 450 });
+    }
+    this.lastLives = s.lives;
+  }
+
+  // Energy pulses flowing along the conduit toward the core
+  drawFlow(rawDelta) {
+    const g = this.flowGfx;
+    g.clear();
+    if (this.pathReveal < 1) return;
+    this.flowT += rawDelta / 1000 * (this.waveActive ? 75 : 30);
+    const spacing = 46;
+    let s = this.flowT % spacing, i = 1;
+    g.fillStyle(C.accent, this.waveActive ? 0.75 : 0.45);
+    for (; s < this.pathLen; s += spacing) {
+      while (i < this.path.length - 1 && this.pathCum[i] < s) i++;
+      const [ax, ay] = this.path[i - 1], [bx, by] = this.path[i], seg = this.pathCum[i] - this.pathCum[i - 1];
+      const u = seg ? (s - this.pathCum[i - 1]) / seg : 0;
+      g.fillCircle(ax + (bx - ax) * u, ay + (by - ay) * u, 1.7);
+    }
   }
 
   // ---------- main loop ----------
   update(_, rawDelta) {
     this.drawOverlay();
+    this.animateHud(rawDelta);
     if (this.gameOver || this.paused) { this.refreshUI(); return; }
+    this.drawFlow(rawDelta);
 
     const delta = Math.min(rawDelta, 50) * SPEEDS[this.speedIdx], dt = delta / 1000;
     this.now += delta;
 
-    // Spawning
+    // Spawning (uneven gaps so enemies arrive in clumps)
     if (this.waveActive && this.toSpawn.length) {
       this.spawnTimer -= delta;
-      if (this.spawnTimer <= 0) { this.spawnEnemy(this.toSpawn.shift()); this.spawnTimer = this.spawnGap; }
+      if (this.spawnTimer <= 0) {
+        this.spawnEnemy(this.toSpawn.shift());
+        this.spawnTimer = this.spawnGap * (Math.random() < 0.3 ? 0.35 : Phaser.Math.FloatBetween(0.9, 1.3));
+      }
     }
 
     // Enemy movement
@@ -1288,20 +2348,24 @@ class Game extends UIScene {
       if (e.wp >= this.path.length) {
         e.dead = true;
         this.stats.leaks++;
-        this.state.lives -= e.type === 'mothership' ? 5 : 1;
-        this.cameras.main.shake(120, 0.004);
+        this.state.lives -= e.leak;
+        this.cameras.main.shake(140, 0.005);
       }
-      e.body.setPosition(e.x, e.y).setFillStyle(slowed ? C.slowed : e.color);
+      e.flash -= delta;
+      const col = e.flash > 0 ? 0xffffff : slowed ? C.slowed : e.color;
+      e.body.setPosition(e.x, e.y).setFillStyle(col);
       e.body.rotation += e.spin * dt;
       e.glow.setPosition(e.x, e.y).setFillStyle(slowed ? C.slowed : e.color, 0.15);
     }
 
-    // Towers
+    // Towers: track the current target smoothly, fire when ready
     for (const t of this.towers) {
       t.cd -= delta;
-      if (t.cd > 0) continue;
       const target = this.pickTarget(t, this.rangeOf(t));
-      if (target) { this.fire(t, target); t.cd = t.def.rate * this.mods.rate; }
+      if (!target) continue;
+      const ang = Phaser.Math.Angle.Between(t.x, t.y, target.x, target.y);
+      t.barrel.rotation = Phaser.Math.Angle.RotateTo(t.barrel.rotation, ang, 10 * dt);
+      if (t.cd <= 0) { this.fire(t, target); t.cd = this.rateFor(t.type, t.level); }
     }
 
     // Projectiles (homing; continue to last known spot if target dies)
@@ -1309,30 +2373,43 @@ class Game extends UIScene {
       if (!b.target.dead) { b.tx = b.target.x; b.ty = b.target.y; }
       const dx = b.tx - b.x, dy = b.ty - b.y, d = Math.hypot(dx, dy), step = b.speed * dt;
       if (d <= step) { this.impact(b); b.dead = true; b.gfx.destroy(); }
-      else { b.x += dx / d * step; b.y += dy / d * step; b.gfx.setPosition(b.x, b.y); }
+      else { b.x += dx / d * step; b.y += dy / d * step; b.gfx.setPosition(b.x, b.y); b.ux = dx / d; b.uy = dy / d; }
     }
 
-    // Beams (laser / tesla / rail)
-    this.fxGfx.clear();
+    // Beams (laser / tesla / rail), muzzle flashes and projectile trails
+    const fx = this.fxGfx;
+    fx.clear();
     for (const bm of this.beams) {
       bm.life -= delta;
       const a = Math.max(0, bm.life / bm.max);
-      this.fxGfx.lineStyle(bm.w * 3.5, bm.color, 0.25 * a).lineBetween(bm.x1, bm.y1, bm.x2, bm.y2);
-      this.fxGfx.lineStyle(bm.w, bm.color, a).lineBetween(bm.x1, bm.y1, bm.x2, bm.y2);
+      fx.lineStyle(bm.w * 4, bm.color, 0.22 * a).lineBetween(bm.x1, bm.y1, bm.x2, bm.y2);
+      fx.lineStyle(bm.w, bm.color, a).lineBetween(bm.x1, bm.y1, bm.x2, bm.y2);
+      fx.lineStyle(Math.max(0.5, bm.w * 0.4), 0xffffff, 0.8 * a).lineBetween(bm.x1, bm.y1, bm.x2, bm.y2);
     }
     this.beams = this.beams.filter(bm => bm.life > 0);
+    for (const f of this.flashes) {
+      f.life -= delta;
+      const a = Math.max(0, f.life / f.max);
+      fx.fillStyle(f.color, 0.35 * a).fillCircle(f.x, f.y, f.r * 2);
+      fx.fillStyle(0xffffff, 0.9 * a).fillCircle(f.x, f.y, f.r * a);
+    }
+    this.flashes = this.flashes.filter(f => f.life > 0);
+    for (const b of this.bullets) {
+      if (b.dead || b.ux === undefined) continue;
+      fx.lineStyle(b.r * 1.6, b.color, 0.3).lineBetween(b.x - b.ux * b.r * 4, b.y - b.uy * b.r * 4, b.x, b.y);
+    }
 
     // Cleanup
     this.enemies = this.enemies.filter(e => { if (e.dead) { e.body.destroy(); e.glow.destroy(); return false; } return true; });
     this.bullets = this.bullets.filter(b => !b.dead);
 
-    // Health bars
+    // Health bars (green → amber → red)
     this.barGfx.clear();
     for (const e of this.enemies) {
       if (e.hp >= e.maxHp) continue;
-      const w = e.r * 2 + 4, x = e.x - w / 2, y = e.y - e.r - 8;
-      this.barGfx.fillStyle(0x000000, 0.8).fillRect(x, y, w, 3);
-      this.barGfx.fillStyle(C.ok).fillRect(x, y, w * Math.max(0, e.hp / e.maxHp), 3);
+      const w = e.r * 2 + 4, x = e.x - w / 2, y = e.y - e.r - 8, f = Math.max(0, e.hp / e.maxHp);
+      this.barGfx.fillStyle(0x000000, 0.8).fillRect(x - 1, y - 1, w + 2, 5);
+      this.barGfx.fillStyle(f > 0.6 ? C.ok : f > 0.3 ? C.credit : C.danger).fillRect(x, y, w * f, 3);
     }
 
     if (this.state.lives <= 0) { this.showGameOver(); this.refreshUI(); return; }
